@@ -1,0 +1,11 @@
+# MitzMame の設定（例）
+
+[analyzer]
+# Monaka MCP（monaka_mcp）への接続。stdio のときは command と args、HTTP のときは url
+command = "monaka_mcp"
+args = ["--preload"]
+# url = "http://127.0.0.1:8100/mcp"
+# api_key_env = "MONAKA_MCP_API_KEY"
+dic = "gendai"
+model = "bccwj_core_bigbird"   # 記録用。Monaka 側の MONAKA_MCP_MODEL と合わせる
+supplement = true              # Monaka に analyze が入るまで、短単位の全項目と N-best を fugashi で補う

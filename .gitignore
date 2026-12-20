@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# MitzMame
+.DS_Store
+~$*
+.venv/
+# 評価データ・作業用DB・実験結果はリポジトリに入れない（コーパスの本文を含むため）
+data/
+*.sqlite
+*.sqlite3
+runs/

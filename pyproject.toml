@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mitzmame"
+version = "0.1.0"
+description = "LLM-assisted correction of Japanese short/long unit word annotation"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.7",
+    "sqlalchemy>=2.0",
+    "mcp>=2.2",          # クライアント側は 2.x の Client を使う。Monaka の MCP サーバーは 1.x でも 2.x でもよい
+    "typer",
+    "jinja2",
+    "fugashi",
+]
+
+[project.optional-dependencies]
+llm = ["litellm"]
+dev = ["pytest", "anyio"]
+
+[project.scripts]
+mitzmame = "mitzmame.cli:app"
+mitzmame-reference = "mitzmame.reference.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+mitzmame = ["reviewer/prompts/*.jinja"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["monaka: 本物の Monaka MCP が必要なテスト (MITZMAME_MONAKA_CMD を設定したときだけ実行)"]

@@ -1,0 +1,16 @@
+# LLM の別名と接続先（LiteLLM）。destination = "external" のモデルには「公開」のデータしか送らない
+
+[models.reviewer-gemma4-31b]
+model = "hosted_vllm/google/gemma-4-31b-it"
+api_base = "http://127.0.0.1:8000/v1"
+destination = "local"
+
+[models.reviewer-llmjp-8b]
+model = "hosted_vllm/llm-jp/llm-jp-4.1-8b-instruct"
+api_base = "http://127.0.0.1:8001/v1"
+destination = "local"
+
+[models.reviewer-gptoss-swallow-20b]
+model = "hosted_vllm/tokyotech-llm/GPT-OSS-Swallow-20B"
+api_base = "http://127.0.0.1:8002/v1"
+destination = "local"

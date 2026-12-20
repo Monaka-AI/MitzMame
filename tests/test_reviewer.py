@@ -1,0 +1,102 @@
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+from mitzmame.core import db as m
+from mitzmame.evaluation.score import gold_for, score_run, verdict
+from mitzmame.reference.client import ReferenceClient
+from mitzmame.reference.loaders import load_guidelines
+from mitzmame.reference.server import build_server
+from mitzmame.reviewer.dataset import import_replay
+from mitzmame.reviewer.llm import DataClassificationError, LLMResult, ModelSpec
+from mitzmame.reviewer.run import Reviewer, ReviewSettings, validate_output
+
+DATA = Path(__file__).parent / "data"
+pytestmark = pytest.mark.anyio
+
+
+class FakeLLM:
+    """決まった規則で答える LLM：根拠に T-01 があれば「て」を選ぶ。なければ候補1"""
+
+    def __init__(self, destination="local"):
+        self.spec = ModelSpec(alias="fake", model="fake/model", destination=destination)
+        self.prompts = []
+
+    async def complete(self, messages, schema):
+        user = messages[-1]["content"]
+        self.prompts.append(user)
+        n = schema["properties"]["choice"]["maximum"]
+        choice, ev = 1, []
+        if "[guideline:T-01]" in user:
+            for i in range(1, n + 1):
+                if f"{i}. で〈て【テ】" in user:
+                    choice, ev = i, ["guideline:T-01", "guideline:NOT-GIVEN"]
+        return LLMResult({"choice": choice, "confidence": "high", "reason": "test", "evidence": ev, "abstain": False}, {}, 1.0)
+
+
+@pytest.fixture
+def loaded(sf):
+    with sf() as s:
+        run, n = import_replay(s, DATA / "replay_sample.jsonl", "E0")
+        assert n == 4
+        assert import_replay(s, DATA / "replay_sample.jsonl", "E0")[1] == 0  # 2回目は足さない
+        load_guidelines(s, DATA / "guidelines_sample.jsonl")
+    return sf, run.id
+
+
+async def test_review_run_and_score(loaded):
+    sf, import_id = loaded
+    llm = FakeLLM()
+    async with ReferenceClient(build_server(sf)) as ref:
+        run = await Reviewer(sf, llm, ref, ReviewSettings(dataset="E0", model_alias="fake")).run()
+    with sf() as s:
+        props = {p.flag_id: p for p in s.scalars(select(m.Proposal).where(m.Proposal.run_id == run.id))}
+        assert len(props) == 4 and all(p.valid for p in props.values())
+        warn = [p.error for p in props.values() if p.error]
+        assert warn and "NOT-GIVEN" in warn[0]  # 渡していない根拠の id は取り除いて警告
+        assert all("guideline:NOT-GIVEN" not in p.evidence for p in props.values())
+        # 試験用の文書（doc-b）の判断は根拠に出ない
+        assert not any("過去の判断" in p and "入らないで" in p for p in llm.prompts)
+        rep = score_run(s, run.id).as_dict()
+        base = score_run(s, import_id).as_dict()
+    # t-001 正しい（て）、t-002 正しい（て）、t-003 判定待ち、t-004 候補1（判定は「候補2 ではない」）→ 判定待ち
+    assert rep["counts"] == {"correct": 2, "pending": 2}
+    assert rep["change_precision"]["k"] == 2 and rep["agreement_with_baseline"]["n"] == 4
+    # 基準（Claude）：t-001 正、t-002 誤、t-003 待、t-004 誤
+    assert base["counts"] == {"correct": 1, "incorrect": 2, "pending": 1}
+    assert base["change_precision_by_confidence"]["high"]["k"] == 1
+
+
+async def test_resume_skips_done(loaded):
+    sf, _ = loaded
+    async with ReferenceClient(build_server(sf)) as ref:
+        rv = Reviewer(sf, FakeLLM(), ref, ReviewSettings(dataset="E0", model_alias="fake", limit=2))
+        run = await rv.run()
+        rv.s.limit = None
+        await rv.run(resume=run.id)
+    with sf() as s:
+        assert len(s.scalars(select(m.Proposal).where(m.Proposal.run_id == run.id)).all()) == 4
+
+
+async def test_external_refused_for_internal_data(loaded):
+    sf, _ = loaded
+    with pytest.raises(DataClassificationError):
+        await Reviewer(sf, FakeLLM("external"), None, ReviewSettings(dataset="E0", model_alias="fake", evidence="none")).run()
+
+
+def test_validate_output():
+    assert validate_output({"choice": 3, "confidence": "high"}, 2, set())[0] is None
+    assert validate_output({"choice": 1, "confidence": "sure"}, 2, set())[0] is None
+    out, err = validate_output({"choice": 2, "confidence": "low"}, 2, set())
+    assert out.choice == 2 and err is None
+
+
+def test_verdict_rules():
+    from mitzmame.reviewer.dataset import ReplayItem  # noqa: F401
+    from mitzmame.evaluation.score import Gold
+    assert verdict(2, True, Gold(choice=2)) == "correct"
+    assert verdict(1, True, Gold(in_candidates=False)) == "incorrect"
+    assert verdict(2, True, Gold(not_choice=2)) == "incorrect"
+    assert verdict(1, True, Gold(not_choice=2)) == "pending"
+    assert verdict(None, False, Gold(choice=1)) == "invalid"
