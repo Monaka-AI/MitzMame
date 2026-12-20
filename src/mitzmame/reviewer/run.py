@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from ..core import db as m
 from ..core.models import Suw
 from ..core.notation import format_suws
+from .rulekeys import rule_queries
 from ..reference.client import ReferenceClient
 from .llm import ChatLLM, check_destination
 
@@ -76,7 +77,7 @@ class Prompt:
 class ReviewSettings:
     dataset: str
     model_alias: str
-    prompt: str = "choose_v1"
+    prompt: str = "choose_v2"
     evidence: str = "embed"          # embed|none（tools は後で）
     split: str | None = None         # dev|test で絞る
     exclude_test_documents: bool = True  # 根拠から試験用の文書の判断を除く
@@ -84,6 +85,8 @@ class ReviewSettings:
     limit: int | None = None
     rule_version: str | None = None
     max_evidence: int = 8
+    max_rules: int = 3               # 規程の条の最大数（max_evidence とは別枠）
+    rule_chars: int = 1500           # 条文1つあたりの最大文字数（長い条は先頭だけ）
 
 
 def _words(cands: list[list[dict]]) -> list[str]:
@@ -104,7 +107,7 @@ def _evidence_text(item: dict) -> str:
             return f"過去の判断：「{item['span_text']}」を {item['proposed']} とするのは誤り"
         return f"過去の判断：「{item['span_text']}」{item.get('memo') or ''}"
     if item["id"].startswith("rule:"):
-        return f"規程 {item.get('title', '')}：{item.get('excerpt') or item.get('text', '')}"
+        return f"規程 {item.get('title', '')}\n{item.get('text') or item.get('excerpt', '')}"
     return str(item)
 
 
@@ -181,7 +184,36 @@ class Reviewer:
         items += g["items"]
         d = await self.ref.call("search_decisions", {"words": words, "limit": self.s.max_evidence}, **ctx)
         items += d["items"]
-        return items[: self.s.max_evidence]
+        items = items[: self.s.max_evidence]
+        return items + await self._gather_rules(flag, items, ctx)
+
+    async def _gather_rules(self, flag: m.Flag, found: list[dict], ctx: dict) -> list[dict]:
+        """規程の条：目安が指している条を先に、次に候補の違いから引いた条（設計書 6.4）"""
+        if self.s.max_rules <= 0:
+            return []
+        codes: list[str] = []
+        for e in found:
+            if e.get("rule_ref"):
+                r = await self.ref.call("get_rule", {"code": e["rule_ref"]}, **ctx)
+                if r.get("item"):
+                    codes.append(r["item"]["id"])
+        cands = [[Suw(**x) for x in c] for c in flag.candidates]
+        for q in rule_queries(cands):
+            if len(codes) >= self.s.max_rules:
+                break
+            r = await self.ref.call("search_rules", {"query": q.query, "in_title": q.in_title, "limit": 2}, **ctx)
+            for x in r["items"]:
+                if x["id"] not in codes:
+                    codes.append(x["id"])
+        out = []
+        for rid in codes[: self.s.max_rules]:
+            _, version, code = rid.split(":", 2)
+            r = await self.ref.call("get_rule", {"code": code, "version": version}, **ctx)
+            if r.get("item"):
+                it = r["item"]
+                text = it["text"] if len(it["text"]) <= self.s.rule_chars else it["text"][: self.s.rule_chars] + "…（以下略）"
+                out.append({"id": it["id"], "title": it["title"], "text": text})
+        return out
 
     async def _one(self, run: m.AnalysisRun, row: tuple, test_docs: list[str], sem: asyncio.Semaphore) -> None:
         flag, sent, doc, corpus = row

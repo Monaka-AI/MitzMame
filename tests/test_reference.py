@@ -59,3 +59,34 @@ async def test_lookup_lexeme(sf, tmp_path):
     async with ReferenceClient(build_server(sf)) as rc:
         r = await rc.call("lookup_lexeme", {"surface": "研究所"})
         assert r["items"][0]["lemma_reading"] == "ケンキュウジョ" and r["items"][0]["goshu"] == "漢"
+
+
+def test_split_rulebook():
+    from mitzmame.reference.rulebook import split_rules
+    # 版面のテキストをまねた作例（ページの末尾はノンブル）
+    p1 = """はじめに
+ 本書は規程をまとめたものである。
+                                   1
+"""
+    p2 = """皿     短単位認定規程       Version   1．3
+第1    短単位認定規程
+ 短単位は，最小単位が結合したものである。
+1   一般
+    原則として，最小単位2個の1次結合は1短単位とする。
+1．1 以下に挙げるものは，全体で1短単位とする。
+（1）略称
+補則4の1      体言＋動詞
+                                   一   63一
+"""
+    p3 = """資料    要注意語
+「一が〜」
+ID   代表形      品詞
+568アメガシタ      名詞
+                                  （1）
+"""
+    rows = split_rules(["", p1, p2, p3], "第4版", first_page=2)
+    assert [r["code"] for r in rows] == ["はじめに", "短単位認定規程", "短単位認定規程/第1/前文", "短単位認定規程/第1/1",
+                                         "短単位認定規程/第1/1．1", "短単位認定規程/第1/補則4の1", "要注意語", "要注意語/が/p(1)"]
+    r = rows[4]
+    assert r["version"] == "第4版" and r["title"].endswith("1．1 以下に挙げるものは，全体で1短単位とする。（p.63）")
+    assert "（1）略称" in r["text"] and "63" not in r["text"]

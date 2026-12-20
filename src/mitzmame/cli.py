@@ -90,6 +90,24 @@ def load_rules(path: Path, db: Optional[str] = DbOpt) -> None:
         typer.echo(f"{do(s, path)} 件")
 
 
+@ref_app.command("import-rulebook")
+def import_rulebook(pdf: Path, version: str = typer.Option(..., "--version", help="規程の版（例：第4版）"),
+                    out: Optional[Path] = typer.Option(None, help="条ごとの JSON Lines の出力先（既定：PDF と同じ場所）"),
+                    first_page: int = typer.Option(7, help="本文の最初の PDF ページ（表紙・目次を除く）"),
+                    last_page: Optional[int] = typer.Option(None, help="本文の最後の PDF ページ"),
+                    load: bool = typer.Option(True, help="作業用DB にも取り込む"), db: Optional[str] = DbOpt) -> None:
+    """規程集の PDF を条ごとに分け、JSON Lines に書き出して作業用DB に取り込む（poppler の pdftotext が必要）"""
+    from .reference.loaders import load_rules as do
+    from .reference.rulebook import pdf_pages, split_rules, write_jsonl
+    rows = split_rules(pdf_pages(pdf), version, first_page=first_page, last_page=last_page)
+    out = out or pdf.with_suffix(".rules.jsonl")
+    write_jsonl(rows, out)
+    typer.echo(f"{len(rows)} 項目 → {out}")
+    if load:
+        with _sf(db)() as s:
+            typer.echo(f"作業用DB に {do(s, out)} 件（版：{version}）")
+
+
 @ref_app.command("build-lexicon")
 def build_lexicon(lex_csv: Path, dic: str = typer.Option("gendai"), db: Optional[str] = DbOpt) -> None:
     """UniDic の lex.csv から lookup_lexeme の索引を作る"""

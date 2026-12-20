@@ -6,7 +6,7 @@ from sqlalchemy import select
 from mitzmame.core import db as m
 from mitzmame.evaluation.score import gold_for, score_run, verdict
 from mitzmame.reference.client import ReferenceClient
-from mitzmame.reference.loaders import load_guidelines
+from mitzmame.reference.loaders import load_guidelines, load_rules
 from mitzmame.reference.server import build_server
 from mitzmame.reviewer.dataset import import_replay
 from mitzmame.reviewer.llm import DataClassificationError, LLMResult, ModelSpec
@@ -42,6 +42,7 @@ def loaded(sf):
         assert n == 4
         assert import_replay(s, DATA / "replay_sample.jsonl", "E0")[1] == 0  # 2回目は足さない
         load_guidelines(s, DATA / "guidelines_sample.jsonl")
+        load_rules(s, DATA / "rules_sample.jsonl")
     return sf, run.id
 
 
@@ -100,3 +101,28 @@ def test_verdict_rules():
     assert verdict(2, True, Gold(not_choice=2)) == "incorrect"
     assert verdict(1, True, Gold(not_choice=2)) == "pending"
     assert verdict(None, False, Gold(choice=1)) == "invalid"
+
+
+def test_rule_queries():
+    from mitzmame.core.notation import parse_suws
+    from mitzmame.reviewer.rulekeys import rule_queries
+    de = [parse_suws("で〈で【デ】助詞-格助詞〉"), parse_suws("で〈だ【ダ】助動詞・連用形-一般〉")]
+    assert [q.query for q in rule_queries(de)] == ["「で」"]
+    sho = [parse_suws("研究〈研究【ケンキュウ】名詞-普通名詞-サ変可能〉＋所〈所【ショ】接尾辞-名詞的-一般〉"),
+           parse_suws("研究所〈研究所【ケンキュウジョ】名詞-普通名詞-一般〉")]
+    assert [(q.query, q.in_title) for q in rule_queries(sho)] == [("名詞と接辞", True), ("研究所", False)]
+    nm = [parse_suws("所〈所【ショ】接尾辞-名詞的-一般〉"), parse_suws("所〈所【トコロ】名詞-普通名詞-一般〉")]
+    assert [q.query for q in rule_queries(nm)] == ["「所」", "名詞と接辞"]
+
+
+@pytest.mark.anyio
+async def test_rules_in_prompt(loaded):
+    sf, _ = loaded
+    llm = FakeLLM()
+    async with ReferenceClient(build_server(sf)) as ref:
+        await Reviewer(sf, llm, ref, ReviewSettings(dataset="E0", model_alias="fake", rule_version="テスト版")).run()
+    joined = "\n".join(llm.prompts)
+    assert "[rule:テスト版:同語異語判別規程/細則8/1]" in joined and "形状詞に後続する「で」は助動詞とする" in joined
+    with sf() as s:  # 規程の検索も mcp_call に残る
+        tools = {c.tool for c in s.scalars(select(m.McpCall))}
+    assert {"search_rules", "get_rule"} <= tools

@@ -20,7 +20,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import case, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..core import db as m
@@ -188,23 +188,27 @@ def build_server(sf: sessionmaker[Session]) -> MCPServer:
         return {"items": items}
 
     @mcp.tool()
-    def search_rules(query: str, version: str | None = None, limit: int = 10, ctx: Context | None = None) -> dict:
-        """規程の条文を、文字列で探す
+    def search_rules(query: str, version: str | None = None, limit: int = 10, in_title: bool = False,
+                     ctx: Context | None = None) -> dict:
+        """規程の条文を、文字列で探す。見出しに出る条を先に返す
 
         Args:
-            query: 探す文字列
-            version: 規程の版
+            query: 探す文字列（例 「で」、名詞と接辞、可能動詞）
+            version: 規程の版（省略時は文脈の版）
             limit: 最大件数
+            in_title: true なら条の見出しだけを探す
         """
         t0, cc = time.perf_counter(), _context(ctx)
         version = version or cc.rule_version
-        q = select(m.Rule).where(or_(m.Rule.text.like(f"%{query}%"), m.Rule.title.like(f"%{query}%")))
+        cond = m.Rule.title.like(f"%{query}%")
+        q = select(m.Rule).where(cond if in_title else or_(m.Rule.text.like(f"%{query}%"), cond))
         if version:
             q = q.where(m.Rule.version == version)
         with sf() as s:
-            rows = s.scalars(q.order_by(m.Rule.code).limit(min(limit, 50))).all()
+            title_first = case((cond, 0), else_=1)  # 見出しに出る条を先に
+            rows = s.scalars(q.order_by(title_first, m.Rule.code).limit(min(limit, 50))).all()
             items = [{"id": f"rule:{r.version}:{r.code}", "title": r.title, "excerpt": r.text[:300]} for r in rows]
-        log("search_rules", {"query": query, "version": version}, cc, [x["id"] for x in items], t0)
+        log("search_rules", {"query": query, "version": version, "in_title": in_title}, cc, [x["id"] for x in items], t0)
         return {"items": items}
 
     @mcp.tool()
