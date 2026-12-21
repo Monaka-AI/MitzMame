@@ -18,7 +18,10 @@
       "judgment": {"proposal_status": "correct",          # correct|incorrect|allowed|unsure|null（未判定）
                    "current_status": "incorrect",         # 任意
                    "correct_analysis": null,               # 記法。両方誤りのとき
-                   "rule_diff_item": null, "memo": null, "rule_version": null}
+                   "rule_diff_item": null, "memo": null, "rule_version": null,
+                   "acceptable": ["…"]},                  # 任意。ほかに正しいとする解析（どちらも可）
+      "source": {"corpus": "BCCWJ", "register": "Yahoo!知恵袋", …},   # 任意。文書の出どころ（document.meta）
+      "meta": {"sheet": "知恵袋", …}                      # 任意。箇所ごとの情報（flag.extra）
     }
 """
 
@@ -51,6 +54,7 @@ class Judgment(BaseModel):
     rule_diff_item: str | None = None
     memo: str | None = None
     rule_version: str | None = None
+    acceptable: list[str] = []
 
 
 class ReplayItem(BaseModel):
@@ -67,6 +71,8 @@ class ReplayItem(BaseModel):
     candidates: list[str]
     baseline: Baseline | None = None
     judgment: Judgment | None = None
+    source: dict | None = None
+    meta: dict | None = None
 
     def parsed_candidates(self) -> list[list[Suw]]:
         out = []
@@ -111,13 +117,14 @@ def import_replay(s: Session, path: Path, dataset: str) -> tuple[m.AnalysisRun, 
             if item.item_id in existing:
                 continue
             corpus = _get_or_create(s, m.Corpus, {"name": item.corpus}, classification=item.classification)
-            doc = _get_or_create(s, m.Document, {"corpus_id": corpus.id, "name": item.document}, split=item.split)
+            doc = _get_or_create(s, m.Document, {"corpus_id": corpus.id, "name": item.document}, split=item.split,
+                                 meta=item.source)
             sent = _get_or_create(s, m.Sentence, {"document_id": doc.id, "source_key": item.sentence_key},
                                   text=item.text, context_before=item.context_before, context_after=item.context_after)
             words = [w for c in cands for x in c for w in (x.surface, x.lemma)]
             flag = m.Flag(run_id=run.id, sentence_id=sent.id, item_key=item.item_id, start=item.span.start,
                           end=item.span.end, source="replay", candidates=[[x.model_dump() for x in c] for c in cands],
-                          search_text=m.search_text(words))
+                          search_text=m.search_text(words), extra=item.meta)
             s.add(flag)
             s.flush()
             prop = None
@@ -129,13 +136,15 @@ def import_replay(s: Session, path: Path, dataset: str) -> tuple[m.AnalysisRun, 
                 s.add(prop)
                 s.flush()
             j = item.judgment
-            if j is not None and (j.proposal_status or j.current_status or j.correct_analysis):
+            if j is not None and (j.proposal_status or j.current_status or j.correct_analysis or j.acceptable):
                 correct = None
                 if j.correct_analysis:
                     correct = [x.model_dump() for x in parse_suws(j.correct_analysis, offset=item.span.start)]
+                acceptable = [[x.model_dump() for x in parse_suws(a, offset=item.span.start)] for a in j.acceptable]
                 s.add(m.Decision(flag_id=flag.id, proposal_id=prop.id if prop else None,
                                  proposal_status=j.proposal_status, current_status=j.current_status,
-                                 correct_analysis=correct, rule_diff_item=j.rule_diff_item, memo=j.memo,
+                                 correct_analysis=correct, acceptable=acceptable or None,
+                                 rule_diff_item=j.rule_diff_item, memo=j.memo,
                                  rule_version=j.rule_version, user="import"))
             existing.add(item.item_id)
             n += 1

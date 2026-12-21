@@ -14,3 +14,11 @@ destination = "local"
 model = "hosted_vllm/tokyotech-llm/GPT-OSS-Swallow-20B"
 api_base = "http://127.0.0.1:8002/v1"
 destination = "local"
+
+# この Mac で動かす小型モデル（MLX）。起動：
+#   HF_HUB_OFFLINE=1 .venv-mlx/bin/mlx_lm.server --model mlx-community/Llama-3.1-Swallow-8B-Instruct-v0.5-4bit --host 127.0.0.1 --port 8010
+[models.reviewer-swallow8b-mlx]
+model = "openai/mlx-community/Llama-3.1-Swallow-8B-Instruct-v0.5-4bit"
+api_base = "http://127.0.0.1:8010/v1"
+api_key = "local"   # OpenAI 互換の口なので形だけ。外には出ない
+destination = "local"

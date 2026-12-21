@@ -231,3 +231,4 @@ __marimo__/
 *.sqlite
 *.sqlite3
 runs/
+.venv-mlx/

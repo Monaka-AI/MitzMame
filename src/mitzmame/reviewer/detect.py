@@ -52,6 +52,14 @@ class RawFlag:
             self.values[k] = min(v, self.values.get(k, v))
 
 
+def neighbors(suws: list[Suw], span: CharSpan) -> dict:
+    """範囲の前後の短単位（1位）。規程の条を選ぶ手がかりにする"""
+    left = [x for x in suws if x.end <= span.start]
+    right = [x for x in suws if x.start >= span.end]
+    pick = lambda x: {"surface": x.surface, "lemma": x.lemma, "pos": x.pos, "cform": x.cform}
+    return {"left": pick(left[-1]) if left else None, "right": pick(right[0]) if right else None}
+
+
 def merge_flags(flags: list[RawFlag]) -> list[RawFlag]:
     """重なる範囲を1つにまとめる（接しているだけのものはまとめない）"""
     out: list[RawFlag] = []
@@ -201,7 +209,7 @@ async def detect(sf: sessionmaker[Session], analyzer: MonakaAnalyzer, name: str,
                     stats.dropped_few_candidates += 1
                     continue
                 extra: dict = {"kinds": sorted(f.kinds), "values": f.values, "sources": cs.sources,
-                               "scores": cs.scores}
+                               "scores": cs.scores, **neighbors(a.suw, f.span)}
                 gold_part = exact_part(gold, f.span) if gold else None
                 if gold is not None:
                     extra["gold_aligned"] = gold_part is not None

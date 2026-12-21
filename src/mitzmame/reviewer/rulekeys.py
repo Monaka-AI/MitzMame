@@ -68,3 +68,93 @@ def rule_queries(cands: list[list[Suw]]) -> list[RuleQuery]:
             seen.add((q.query, q.in_title))
             uniq.append(q)
     return uniq
+
+
+# ---- 節の中の条を選ぶ（細則8 のように、出現形で当たった節には条が多い） ----
+
+GENERAL_HEADS = ("目的", "概要", "前文")          # 節全体の説明。条の一覧で見せるので、本文は後回し
+CATCH_ALL_HEADS = ("いずれにも該当しない", "上記以外")  # 最後の受け皿の条
+
+
+GENERIC_POS = {"一般", "普通名詞", "非自立可能"}  # どの条にも出る、手がかりにならない細分類
+
+
+def _major_minor(pos: str) -> list[str]:
+    return [p for p in pos.split("-")[:2] if p and p not in GENERIC_POS]
+
+
+Terms = dict[str, tuple[int, int, str]]  # 語 → (見出しに出たときの重み, 本文に出たときの重み, 向き L/R/"")
+
+
+def context_terms(cands: list[list[Suw]], left: dict | None, right: dict | None) -> Terms:
+    """条を選ぶ手がかりの語と重み
+
+    前後の語（表層形・品詞）が最も効く。「〜の＼で＼」「形状詞に後続する」「格助詞・係助詞後続」のように、
+    細則の条の見出しは前後の語で書かれていることが多い。向き（L＝範囲の前、R＝後ろ）も覚えておく。
+    候補の品詞は、どの条にも出やすいので軽くする。
+    """
+    terms: Terms = {}
+
+    def add(t: str, title_w: int, text_w: int, side: str) -> None:
+        if not t or t == "*":
+            return
+        old = terms.get(t)
+        if old is None or title_w > old[0]:
+            terms[t] = (title_w, text_w, side if old is None or old[2] == side else "")
+
+    for nb, side in ((left, "L"), (right, "R")):
+        if not nb or (nb.get("pos") or "").startswith(("補助記号", "空白")):
+            continue
+        surf = nb.get("surface") or ""
+        add(surf, 5, 1 if len(surf) >= 2 else 0, side)
+        if nb.get("lemma") and nb["lemma"] != surf:
+            add(nb["lemma"], 4, 1 if len(nb["lemma"]) >= 2 else 0, side)
+        for p in _major_minor(nb.get("pos") or ""):
+            add(p, 4, 1, side)
+    for c in cands:
+        for s in c:
+            for p in _major_minor(s.pos):
+                add(p, 1, 0, "")
+            if s.cform:
+                add(s.cform.split("-")[0], 1, 0, "")
+    return terms
+
+
+def article_heading(text: str) -> str:
+    """条の本文の1行目（番号と見出し）"""
+    return text.strip().splitlines()[0] if text.strip() else ""
+
+
+def _heading_side(head: str) -> str:
+    """見出しが前後どちらの語のことを言っているか。「Xに後続する」は X が前、「X後続」は X が後ろ"""
+    if "に後続" in head or "に続く" in head or "先行" in head:
+        return "L"
+    if "後続" in head:
+        return "R"
+    return ""
+
+
+def is_general(code: str, text: str) -> bool:
+    """節全体の説明（前文・目的・概要）か"""
+    if code.endswith("/前文"):
+        return True
+    head = article_heading(text).lstrip("0123456789０１２３４５６７８９ 　")
+    return head.startswith(GENERAL_HEADS)
+
+
+def score_article(text: str, terms: Terms) -> int:
+    head = article_heading(text)
+    body = text[len(head):]
+    want = _heading_side(head)
+    score, in_body = 0, 0
+    for t, (tw, xw, side) in terms.items():
+        if t in head:
+            if want and side and side != want:
+                continue  # 向きが逆（前の格助詞と「格助詞後続」など）
+            score += tw
+        elif xw and t in body:
+            in_body = max(in_body, xw)
+    score += in_body  # 本文に出るのは1点まで（見出しを重く見る）
+    if any(h in head for h in CATCH_ALL_HEADS):
+        score += 2
+    return score

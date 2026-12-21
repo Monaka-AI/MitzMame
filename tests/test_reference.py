@@ -50,6 +50,34 @@ async def test_decisions_exclude_and_destination(loaded):
         assert r["items"] == []
 
 
+async def test_decisions_ranked_by_similarity(loaded):
+    with loaded() as s:
+        sent = s.scalar(select(m.Sentence).where(m.Sentence.source_key == "doc-a:1"))  # 外に出ない［で］待つ
+    q = {"words": ["で", "て"], "span": "で",
+         "analyses": ["で〈で【デ】助詞-接続助詞〉", "で〈て【テ】助詞-接続助詞〉"],
+         "pos_sets": ["助詞-接続助詞", "助詞-接続助詞"], "left": "外に出ない", "right": "待つ"}
+    async with ReferenceClient(build_server(loaded)) as rc:
+        r = await rc.call("search_decisions", q, exclude_sentence_ids=[str(sent.id)])
+        # 家に入らない［で］帰る（同じ表層・候補2つ・直前「ない」）が、外［で］待つ（同じ表層・候補1つ・直後「待つ」）より上
+        assert [x["context"] for x in r["items"]] == ["家に入らない［で］帰る", "外［で］待つ"]
+        top = r["items"][0]
+        assert top["similarity"] == 3 + 4 + 2 and "直前「ない」" in top["similar_points"]
+        # 最低点を上げると、似ていない判断は返さない
+        r = await rc.call("search_decisions", {**q, "min_score": 8}, exclude_sentence_ids=[str(sent.id)])
+        assert len(r["items"]) == 1
+
+
+def test_similarity_words_and_pos_set():
+    from mitzmame.reference.similar import Query, similarity
+    q = Query(span="で", analyses=["a", "b"], pos_sets=["助詞-格助詞", "助動詞"], left="学生", right="ある",
+              left_word="学生")
+    c = Query(span="で", analyses=["a", "b"], pos_sets=["助動詞", "助詞-格助詞"], left="先生", right="ない",
+              left_word="学生")
+    score, why = similarity(q, c)
+    assert score == 3 + 5 + 2 + 2 and why == ["同じ表層", "同じ候補", "同じ品詞の迷い", "前の語「学生」"]
+    assert similarity(Query(span="で"), Query(span="に"))[0] == 0
+
+
 async def test_lookup_lexeme(sf, tmp_path):
     lex = tmp_path / "lex.csv"
     lex.write_text("研究所,1,1,100,名詞,普通名詞,一般,*,*,*,ケンキュウジョ,研究所,研究所,ケンキュージョ,研究所,ケンキュージョ,漢\n",
@@ -90,3 +118,9 @@ ID   代表形      品詞
     r = rows[4]
     assert r["version"] == "第4版" and r["title"].endswith("1．1 以下に挙げるものは，全体で1短単位とする。（p.63）")
     assert "（1）略称" in r["text"] and "63" not in r["text"]
+
+
+def test_code_order():
+    from mitzmame.reference.server import _code_order
+    codes = ["a/2．10", "a/補則1", "a/2．9", "a/前文", "a/1#2", "a/1", "a/10"]
+    assert sorted(codes, key=_code_order) == ["a/前文", "a/1", "a/1#2", "a/2．9", "a/2．10", "a/10", "a/補則1"]

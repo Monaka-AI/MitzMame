@@ -21,7 +21,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from ..core import db as m
 from ..core.models import Suw
 from ..core.notation import format_suws
-from .rulekeys import rule_queries
+from ..reference.similar import pos_signature
+from .rulekeys import context_terms, is_general, rule_queries, score_article
 from ..reference.client import ReferenceClient
 from .llm import ChatLLM, check_destination
 
@@ -84,9 +85,13 @@ class ReviewSettings:
     concurrency: int = 4
     limit: int | None = None
     rule_version: str | None = None
-    max_evidence: int = 8
+    max_evidence: int = 8            # 判定の目安の最大数
+    max_decisions: int = 3           # 過去の判断の最大数（0 なら使わない）
+    similar_decisions: bool = True   # 過去の判断を似ている度合いで選ぶ（false なら語が同じものを新しい順）
     max_rules: int = 3               # 規程の条の最大数（max_evidence とは別枠）
     rule_chars: int = 1500           # 条文1つあたりの最大文字数（長い条は先頭だけ）
+    max_rule_sections: int = 1       # 条の一覧（見出しだけ）を渡す節の最大数
+    only_judged: bool = False        # 判定のある箇所だけ流す（採点できるものだけ）
 
 
 def _words(cands: list[list[dict]]) -> list[str]:
@@ -99,6 +104,18 @@ def _evidence_text(item: dict) -> str:
         return f"判定の目安（{st}）：{item['text']}"
     if item["id"].startswith("decision:"):
         verdict = item.get("proposal_status")
+        if item.get("context"):
+            head = "過去の判断" + (f"（似ている点：{'・'.join(item['similar_points'])}）" if item.get("similar_points") else "")
+            ans = item.get("correct_analysis") or (item.get("proposed") if verdict == "correct" else None)
+            lines = [f"{head}：{item['context']}"]
+            if ans:
+                also = [a for a in item.get("acceptable") or [] if a != ans]
+                lines.append(f"正しい解析：{ans}" + (f"（{'、'.join(also)} も可）" if also else ""))
+            elif verdict == "incorrect" and item.get("proposed"):
+                lines.append(f"誤り：{item['proposed']}")
+            if item.get("memo"):
+                lines.append(f"メモ：{item['memo']}")
+            return "\n".join(lines)
         if item.get("correct_analysis"):
             return f"過去の判断：「{item['span_text']}」の正しい解析は {item['correct_analysis']}"
         if verdict == "correct" and item.get("proposed"):
@@ -109,6 +126,26 @@ def _evidence_text(item: dict) -> str:
     if item["id"].startswith("rule:"):
         return f"規程 {item.get('title', '')}\n{item.get('text') or item.get('excerpt', '')}"
     return str(item)
+
+
+def _toc_item(section: str, items: list[dict], chosen: set[str], intro: list[str], max_chars: int) -> dict:
+    """節の説明（目的・概要）と条の一覧（見出しだけ）。本文を渡した条には印を付ける"""
+    first = items[0]
+    head = first["title"].rsplit(" " + first["code"].rsplit("/", 1)[-1].split("#")[0] + " ", 1)[0]
+    head = head.split("（p.")[0]
+    version = first["id"].split(":", 2)[1]
+    parts = []
+    body = "\n".join(t for t in intro if len(t) > 40)  # 見出しだけの前文は除く
+    if body:
+        parts.append(body if len(body) <= max_chars else body[:max_chars] + "…（以下略）")
+    parts.append("条の一覧：")
+    for y in items:
+        art = y["code"].rsplit("/", 1)[-1]
+        if art == "前文":
+            continue
+        rest = y["title"].rsplit(" " + art.split("#")[0] + " ", 1)[-1]
+        parts.append(f"- {art} {rest[:60]}" + ("（本文あり）" if y["id"] in chosen else ""))
+    return {"id": f"rule:{version}:{section}", "title": f"{head}（節の説明と条の一覧）", "text": "\n".join(parts)}
 
 
 def validate_output(content: dict | None, n_candidates: int, given_ids: set[str]) -> tuple[ReviewOutput | None, str | None]:
@@ -146,7 +183,9 @@ class Reviewer:
                                 settings={"dataset": self.s.dataset, "evidence": self.s.evidence, "split": self.s.split,
                                           "model": self.llm.spec.model, "destination": self.llm.spec.destination,
                                           "exclude_test_documents": self.s.exclude_test_documents,
-                                          "rule_version": self.s.rule_version, "temperature": 0, "seed": 0})
+                                          "rule_version": self.s.rule_version, "max_rules": self.s.max_rules,
+                                          "max_decisions": self.s.max_decisions,
+                                          "similar_decisions": self.s.similar_decisions, "temperature": 0, "seed": 0})
             s.add(run)
             s.commit()
             return run
@@ -165,6 +204,8 @@ class Reviewer:
                  .where(m.Flag.run_id == src.id).order_by(m.Flag.item_key))
             if self.s.split:
                 q = q.where(m.Document.split == self.s.split)
+            if self.s.only_judged:  # 人の判定（正解）がある箇所だけ
+                q = q.where(m.Flag.id.in_(select(m.Decision.flag_id)))
             rows = [r for r in s.execute(q).all() if r[0].id not in done]
             test_docs = [str(d) for d in s.scalars(select(m.Document.id).where(m.Document.split == "test"))]
         if self.s.limit is not None:
@@ -182,37 +223,79 @@ class Reviewer:
         items: list[dict] = []
         g = await self.ref.call("search_guidelines", {"words": words, "limit": self.s.max_evidence}, **ctx)
         items += g["items"]
-        d = await self.ref.call("search_decisions", {"words": words, "limit": self.s.max_evidence}, **ctx)
-        items += d["items"]
         items = items[: self.s.max_evidence]
+        if self.s.max_decisions > 0:
+            extra = getattr(flag, "extra", None) or {}
+            args: dict = {"words": words, "limit": self.s.max_decisions}
+            if self.s.similar_decisions:
+                args.update(span=sent.text[flag.start:flag.end],
+                            analyses=[format_suws([Suw(**x) for x in c]) for c in flag.candidates],
+                            pos_sets=[pos_signature(c) for c in flag.candidates],
+                            left=sent.text[max(0, flag.start - 8):flag.start], right=sent.text[flag.end:flag.end + 8],
+                            left_word=(extra.get("left") or {}).get("surface"),
+                            right_word=(extra.get("right") or {}).get("surface"))
+            d = await self.ref.call("search_decisions", args, **ctx)
+            items += d["items"]
         return items + await self._gather_rules(flag, items, ctx)
 
-    async def _gather_rules(self, flag: m.Flag, found: list[dict], ctx: dict) -> list[dict]:
-        """規程の条：目安が指している条を先に、次に候補の違いから引いた条（設計書 6.4）"""
+    async def _gather_rules(self, flag: Any, found: list[dict], ctx: dict) -> list[dict]:
+        """規程の条（設計書 6.4）
+
+        1. 目安の rule_ref が指す条（必ず入れる）
+        2. 候補の違いから引いた条。節の見出しで当たったとき（細則8「出現形「で」の品詞分類」など）は、
+           節の条の一覧（見出しだけ）を渡し、本文は前後の語・候補の品詞で点数の高い条から選ぶ
+        本文を渡す条は max_rules まで、条の一覧は max_rule_sections 節まで。
+        """
         if self.s.max_rules <= 0:
             return []
-        codes: list[str] = []
+        cands = [[Suw(**x) for x in c] for c in flag.candidates]
+        extra = getattr(flag, "extra", None) or {}
+        terms = context_terms(cands, extra.get("left"), extra.get("right"))
+
+        forced: list[str] = []
         for e in found:
             if e.get("rule_ref"):
                 r = await self.ref.call("get_rule", {"code": e["rule_ref"]}, **ctx)
                 if r.get("item"):
-                    codes.append(r["item"]["id"])
-        cands = [[Suw(**x) for x in c] for c in flag.candidates]
+                    forced.append(r["item"]["id"])
+        pool: list[str] = []          # 点数で選ぶ条（見つけた順）
+        sections: list[tuple[str, list[dict]]] = []
         for q in rule_queries(cands):
-            if len(codes) >= self.s.max_rules:
-                break
-            r = await self.ref.call("search_rules", {"query": q.query, "in_title": q.in_title, "limit": 2}, **ctx)
+            r = await self.ref.call("search_rules", {"query": q.query, "in_title": q.in_title, "limit": 3}, **ctx)
             for x in r["items"]:
-                if x["id"] not in codes:
-                    codes.append(x["id"])
-        out = []
-        for rid in codes[: self.s.max_rules]:
+                code = x["id"].split(":", 2)[2]
+                section = code.rsplit("/", 1)[0]
+                if q.in_title and "/" in code and section not in [sc for sc, _ in sections]:
+                    lst = (await self.ref.call("list_rules", {"section": section}, **ctx))["items"]
+                    # 節の見出しで当たった（節のどの条の見出しにも問い合わせの語が出る）
+                    if len(lst) > 1 and all(q.query in y["title"] for y in lst):
+                        if len(sections) < self.s.max_rule_sections:
+                            sections.append((section, lst))
+                        pool += [y["id"] for y in lst if y["id"] not in pool]
+                        continue
+                if x["id"] not in pool:
+                    pool.append(x["id"])
+
+        texts: dict[str, dict] = {}
+        for rid in dict.fromkeys(forced + pool):
             _, version, code = rid.split(":", 2)
             r = await self.ref.call("get_rule", {"code": code, "version": version}, **ctx)
             if r.get("item"):
-                it = r["item"]
-                text = it["text"] if len(it["text"]) <= self.s.rule_chars else it["text"][: self.s.rule_chars] + "…（以下略）"
-                out.append({"id": it["id"], "title": it["title"], "text": text})
+                texts[rid] = r["item"]
+        general = {rid for rid in pool if rid in texts and is_general(rid, texts[rid]["text"])}
+        ranked = sorted((rid for rid in pool if rid in texts and rid not in forced and rid not in general),
+                        key=lambda rid: -score_article(texts[rid]["text"], terms))  # 同点は見つけた順
+        chosen = [rid for rid in forced if rid in texts][: self.s.max_rules]
+        chosen += ranked[: self.s.max_rules - len(chosen)]
+
+        out = []
+        for section, lst in sections:
+            intro = [texts[y["id"]]["text"] for y in lst if y["id"] in general]
+            out.append(_toc_item(section, lst, set(chosen), intro, self.s.rule_chars))
+        for rid in chosen:
+            it = texts[rid]
+            text = it["text"] if len(it["text"]) <= self.s.rule_chars else it["text"][: self.s.rule_chars] + "…（以下略）"
+            out.append({"id": it["id"], "title": it["title"], "text": text})
         return out
 
     async def _one(self, run: m.AnalysisRun, row: tuple, test_docs: list[str], sem: asyncio.Semaphore) -> None:

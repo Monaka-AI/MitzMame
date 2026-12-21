@@ -12,6 +12,8 @@
 - 正解が分かる → 選択が正解なら正しい、違えば誤り（正解が候補にないときは誤り）
 - 「その候補ではない」だけ分かる → その候補を選べば誤り、ほかを選べば **判定待ち**
 - 正解が分からない → 判定待ち
+
+「どちらも可」（判定に acceptable がある）は、correct_analysis と acceptable のどれに当たる候補を選んでも正しい。
 """
 
 from __future__ import annotations
@@ -34,18 +36,29 @@ class Gold:
     choice: int | None = None          # 正解の候補番号
     not_choice: int | None = None      # 「この候補ではない」
     in_candidates: bool | None = None  # 正解が候補に入っているか（分かるときだけ）
+    also: frozenset[int] = frozenset()  # ほかに正しいとする候補（どちらも可）
+
+    def accepts(self, choice: int) -> bool:
+        return choice == self.choice or choice in self.also
 
 
 def gold_for(flag: m.Flag, baseline: m.Proposal | None, decision: m.Decision | None) -> Gold:
     n = len(flag.candidates)
     if decision is None:
         return Gold()
-    if decision.correct_analysis:
-        ca = [Suw(**x) for x in decision.correct_analysis]
+    acceptable = [decision.correct_analysis] if decision.correct_analysis else []
+    acceptable += list(getattr(decision, "acceptable", None) or [])
+    if acceptable:
+        hits = []
         for i, c in enumerate(flag.candidates, 1):
-            if same_analysis([Suw(**x) for x in c], ca):
-                return Gold(choice=i, in_candidates=True)
-        return Gold(in_candidates=False)
+            cs = [Suw(**x) for x in c]
+            if any(same_analysis(cs, [Suw(**x) for x in a]) for a in acceptable):
+                hits.append(i)
+        if not hits:
+            return Gold(in_candidates=False)
+        # 正解の代表は、基準の選択が当たればそれ、なければ番号の小さい候補
+        first = baseline.choice if baseline is not None and baseline.choice in hits else hits[0]
+        return Gold(choice=first, in_candidates=True, also=frozenset(hits) - {first})
     if baseline is not None and baseline.choice:
         if decision.proposal_status in ("correct", "allowed"):
             return Gold(choice=baseline.choice, in_candidates=True)
@@ -61,7 +74,7 @@ def verdict(choice: int | None, valid: bool, g: Gold) -> str:
     if not valid or choice is None:
         return "invalid"
     if g.choice is not None:
-        return "correct" if choice == g.choice else "incorrect"
+        return "correct" if g.accepts(choice) else "incorrect"
     if g.in_candidates is False:
         return "incorrect"
     if g.not_choice is not None and choice == g.not_choice:
@@ -165,8 +178,8 @@ def score_run(s: Session, run_id: uuid.UUID, dataset: str | None = None) -> Repo
                 rep.change_precision.add(ok)
                 rep.by_confidence[p.confidence or "none"].add(ok)
         if g.choice is not None and v != "invalid":
-            if g.choice != 1:
-                rep.change_recall.add(p.choice == g.choice)
+            if not g.accepts(1):  # 直す必要がある箇所
+                rep.change_recall.add(g.accepts(p.choice))
             else:
-                rep.harm.add(p.choice != 1)
+                rep.harm.add(not g.accepts(p.choice))
     return rep

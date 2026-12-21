@@ -57,6 +57,25 @@ def db_init(db: Optional[str] = DbOpt) -> None:
     typer.echo(f"ok: {m.database_url(db)}")
 
 
+@db_app.command("dump")
+def db_dump(out: Path = typer.Option(..., help="SQL ダンプの出力先（.sql）"), db: Optional[str] = DbOpt) -> None:
+    """SQLite の作業用DB を SQL ダンプ（sqlite3 の .dump と同じ形）に書き出す。sqlite3 DB.sqlite < out.sql で戻せる"""
+    import sqlite3
+
+    url = m.database_url(db)
+    if not url.startswith("sqlite:///") or url.startswith("sqlite:///:memory:"):
+        raise typer.BadParameter(f"ファイルの SQLite だけ書き出せます: {url}")
+    con = sqlite3.connect(url.removeprefix("sqlite:///"))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    n = 0
+    with open(out, "w", encoding="utf-8") as f:
+        for line in con.iterdump():
+            f.write(line + "\n")
+            n += 1
+    con.close()
+    typer.echo(f"{n} 行 → {out}")
+
+
 @import_app.command("replay")
 def import_replay(path: Path, dataset: str = typer.Option(..., help="データセット名（例 E0）"), db: Optional[str] = DbOpt) -> None:
     """評価の実績（Claude 基準セット）を取り込む"""
@@ -64,6 +83,33 @@ def import_replay(path: Path, dataset: str = typer.Option(..., help="データ�
     with _sf(db)() as s:
         run, n = do(s, path, dataset)
     typer.echo(f"{n} 件を取り込みました（データセット {dataset}、実行 {run.id}）")
+
+
+@import_app.command("trial-xlsx")
+def import_trial_xlsx(path: Path, dataset: str = typer.Option(..., help="データセット名（例 trial202611-core）"),
+                      out: Optional[Path] = typer.Option(None, help="JSON Lines の出力先（既定：data/datasets/<データセット名>.jsonl）"),
+                      classification: str = typer.Option("internal", help="public（外部の LLM に送ってよい）|internal|restricted"),
+                      core: Optional[bool] = typer.Option(None, help="コアか（省略時はファイル名から）"),
+                      load: bool = typer.Option(True, help="作業用DB にも取り込む"), db: Optional[str] = DbOpt) -> None:
+    """試行の判定用 Excel（食い違い一覧）を、評価検討のデータセットにする"""
+    from collections import Counter
+
+    from .reviewer.dataset import import_replay
+    from .reviewer.trial_xlsx import convert_workbook
+    from .reference.rulebook import write_jsonl
+    rows, errors = convert_workbook(path, dataset, core=core, classification=classification)
+    out = out or Path("data/datasets") / f"{dataset}.jsonl"
+    write_jsonl(rows, out)
+    typer.echo(f"{len(rows)} 箇所 → {out}（変換できなかった行 {len(errors)}）")
+    for e in errors:
+        typer.echo(f"  {e}", err=True)
+    by = Counter((r["source"]["register"], r["meta"]["judgment_source"] or "未判定") for r in rows)
+    for (reg, js), n in sorted(by.items()):
+        typer.echo(f"  {reg}\t{js}\t{n}")
+    if load:
+        with _sf(db)() as s:
+            run, n = import_replay(s, out, dataset)
+            typer.echo(f"作業用DB に {n} 箇所（実行 {run.id}）")
 
 
 @import_app.command("sentences")
@@ -120,13 +166,17 @@ def build_lexicon(lex_csv: Path, dic: str = typer.Option("gendai"), db: Optional
 def review_run(
     dataset: str = typer.Option(..., help="取り込んだデータセット名"),
     model: str = typer.Option(..., help="configs/models.toml のモデルの別名"),
-    prompt: str = typer.Option("choose_v1", help="プロンプトの名前、または .jinja のパス"),
+    prompt: str = typer.Option("choose_v2", help="プロンプトの名前、または .jinja のパス"),
     evidence: str = typer.Option("embed", help="embed（参照MCP の根拠を埋め込む）か none"),
     split: Optional[str] = typer.Option(None, help="dev か test に絞る"),
     concurrency: int = typer.Option(4),
     limit: Optional[int] = typer.Option(None, help="先頭から N 件だけ"),
     resume: Optional[str] = typer.Option(None, help="続きから流す実行 ID"),
     rule_version: Optional[str] = typer.Option(None),
+    only_judged: bool = typer.Option(False, help="判定のある箇所だけ流す"),
+    max_rules: int = typer.Option(3, help="根拠に入れる規程の条の数（0 なら規程を使わない）"),
+    max_decisions: int = typer.Option(3, help="根拠に入れる過去の判断の数（0 なら使わない）"),
+    similar_decisions: bool = typer.Option(True, help="過去の判断を似ている度合いで選ぶ（--no-similar-decisions で語が同じものを新しい順）"),
     models_file: Path = typer.Option(Path("configs/models.toml")),
     db: Optional[str] = DbOpt,
 ) -> None:
@@ -141,7 +191,9 @@ def review_run(
     if model not in specs:
         raise typer.BadParameter(f"{model} が {models_file} にありません: {sorted(specs)}")
     settings = ReviewSettings(dataset=dataset, model_alias=model, prompt=prompt, evidence=evidence, split=split,
-                              concurrency=concurrency, limit=limit, rule_version=rule_version)
+                              concurrency=concurrency, limit=limit, rule_version=rule_version,
+                              only_judged=only_judged, max_rules=max_rules,
+                              max_decisions=max_decisions, similar_decisions=similar_decisions)
 
     async def go():
         async with ReferenceClient(build_server(sf)) as ref:

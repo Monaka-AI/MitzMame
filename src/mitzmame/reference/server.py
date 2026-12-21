@@ -13,6 +13,7 @@ ReferenceClient が付けるもので、LLM には見せない。サーバーは
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from datetime import datetime
@@ -24,6 +25,7 @@ from sqlalchemy import case, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..core import db as m
+from .similar import MIN_SCORE, Query, pos_signature, similarity
 
 META_KEY = "mitzmame/context"
 
@@ -64,6 +66,15 @@ def _uuids(xs: list[str]) -> list[uuid.UUID]:
 
 def _like_any(col, words: list[str]):
     return or_(*[col.like(f"% {w} %") for w in words if w])
+
+
+def _code_order(code: str) -> tuple:
+    """条の code を番号の順に並べるキー（2．10 は 2．9 の後、補則は番号の条の後、前文は先頭）"""
+    last = code.rsplit("/", 1)[-1]
+    if last == "前文":
+        return (-1, (), last)
+    nums = tuple(int(n) for n in re.findall(r"[0-9０-９]+", last))
+    return (1 if last.startswith("補則") else 0, nums, last)
 
 
 def build_server(sf: sessionmaker[Session]) -> MCPServer:
@@ -139,14 +150,31 @@ def build_server(sf: sessionmaker[Session]) -> MCPServer:
         return {"items": items}
 
     @mcp.tool()
-    def search_decisions(words: list[str], limit: int = 10, ctx: Context | None = None) -> dict:
-        """過去の判断を、候補に含まれる語（表層形・語彙素）で探す。判定・正しい解析・理由・規程の版を返す
+    def search_decisions(words: list[str], limit: int = 10, span: str | None = None,
+                         analyses: list[str] | None = None, pos_sets: list[str] | None = None,
+                         left: str | None = None, right: str | None = None,
+                         left_word: str | None = None, right_word: str | None = None,
+                         min_score: int | None = None, ctx: Context | None = None) -> dict:
+        """過去の判断を探す。判定・正しい解析・理由・規程の版を返す
+
+        words（候補の表層形・語彙素）のどれかを含む判断を集め、span か analyses があれば
+        似ている度合い（同じ表層・同じ候補・同じ品詞の迷い・前後の文字や語）の点数で並べる。
+        点数が min_score に届かない判断は返さない。どちらもなければ新しい順に返す。
 
         Args:
             words: 表層形・語彙素の一覧
             limit: 最大件数
+            span: 判定する範囲の文字列
+            analyses: 候補の解析（記法：表層〈語彙素【読み】品詞・活用形〉）
+            pos_sets: 候補ごとの品詞の並び（例 「助詞-格助詞」「助動詞」）
+            left: 範囲の直前の文字（数文字）
+            right: 範囲の直後の文字（数文字）
+            left_word: 前の短単位の表層
+            right_word: 後の短単位の表層
+            min_score: 返す判断の最低点（省略時 5）
         """
         t0, cc = time.perf_counter(), _context(ctx)
+        ranked = bool(span or analyses)
         q = (select(m.Decision, m.Flag, m.Sentence, m.Document, m.Corpus, m.Proposal)
              .join(m.Flag, m.Decision.flag_id == m.Flag.id)
              .join(m.Sentence, m.Flag.sentence_id == m.Sentence.id)
@@ -169,22 +197,49 @@ def build_server(sf: sessionmaker[Session]) -> MCPServer:
         from ..core.notation import format_suws
         from ..core.models import Suw
         with sf() as s:
-            rows = s.execute(q.order_by(m.Decision.at.desc()).limit(min(limit, 50))).all()
-            items = []
+            rows = s.execute(q.order_by(m.Decision.at.desc()).limit(500 if ranked else min(limit, 50))).all()
+            query = Query(span=span or "", analyses=analyses or [], pos_sets=pos_sets or [], left=left or "",
+                          right=right or "", left_word=left_word, right_word=right_word)
+            floor = MIN_SCORE if min_score is None else min_score
+            scored = []
             for d, f, sent, _doc, _c, p in rows:
+                cands = [format_suws([Suw(**x) for x in c]) for c in f.candidates]
+                score, why = 0, []
+                if ranked:
+                    extra = f.extra or {}
+                    other = Query(span=sent.text[f.start:f.end], analyses=cands,
+                                  pos_sets=[pos_signature(c) for c in f.candidates],
+                                  left=sent.text[max(0, f.start - 8):f.start], right=sent.text[f.end:f.end + 8],
+                                  left_word=(extra.get("left") or {}).get("surface"),
+                                  right_word=(extra.get("right") or {}).get("surface"))
+                    score, why = similarity(query, other)
+                    if score < floor:
+                        continue
+                scored.append((score, d, f, sent, p, cands, why))
+            scored.sort(key=lambda t: -t[0])  # 同点は新しい順（rows の順）のまま
+            items = []
+            for score, d, f, sent, p, cands, why in scored[: min(limit, 50)]:
                 chosen = None
                 if p is not None and p.choice and 1 <= p.choice <= len(f.candidates):
-                    chosen = format_suws([Suw(**x) for x in f.candidates[p.choice - 1]])
-                items.append({
+                    chosen = cands[p.choice - 1]
+                item = {
                     "id": f"decision:{d.id}",
                     "span_text": sent.text[f.start:f.end],
-                    "candidates": [format_suws([Suw(**x) for x in c]) for c in f.candidates],
+                    "context": sent.text[max(0, f.start - 12):f.start] + "［" + sent.text[f.start:f.end] + "］"
+                               + sent.text[f.end:f.end + 12],
+                    "candidates": cands,
                     "proposed": chosen,
                     "proposal_status": d.proposal_status, "current_status": d.current_status,
                     "correct_analysis": format_suws([Suw(**x) for x in d.correct_analysis]) if d.correct_analysis else None,
+                    "acceptable": [format_suws([Suw(**x) for x in a]) for a in (d.acceptable or [])],
                     "memo": d.memo, "rule_version": d.rule_version,
-                })
-        log("search_decisions", {"words": words}, cc, [x["id"] for x in items], t0)
+                }
+                if ranked:
+                    item["similarity"] = score
+                    item["similar_points"] = why
+                items.append(item)
+        log("search_decisions", {"words": words, "span": span, "analyses": analyses, "left": left, "right": right},
+            cc, [x["id"] for x in items], t0)
         return {"items": items}
 
     @mcp.tool()
@@ -209,6 +264,26 @@ def build_server(sf: sessionmaker[Session]) -> MCPServer:
             rows = s.scalars(q.order_by(title_first, m.Rule.code).limit(min(limit, 50))).all()
             items = [{"id": f"rule:{r.version}:{r.code}", "title": r.title, "excerpt": r.text[:300]} for r in rows]
         log("search_rules", {"query": query, "version": version, "in_title": in_title}, cc, [x["id"] for x in items], t0)
+        return {"items": items}
+
+    @mcp.tool()
+    def list_rules(section: str, version: str | None = None, ctx: Context | None = None) -> dict:
+        """節（例 同語異語判別規程/細則8）に含まれる条の見出しの一覧。本文は返さない
+
+        Args:
+            section: 節の code（条の code の「/」で区切った前の部分）
+            version: 規程の版（省略時は文脈の版）
+        """
+        t0, cc = time.perf_counter(), _context(ctx)
+        version = version or cc.rule_version
+        q = select(m.Rule).where(m.Rule.code.like(f"{section}/%"))
+        if version:
+            q = q.where(m.Rule.version == version)
+        with sf() as s:
+            rows = sorted(s.scalars(q).all(), key=lambda r: _code_order(r.code))
+            items = [{"id": f"rule:{r.version}:{r.code}", "code": r.code, "title": r.title, "chars": len(r.text)}
+                     for r in rows if r.code.count("/") == section.count("/") + 1]
+        log("list_rules", {"section": section, "version": version}, cc, [x["id"] for x in items], t0)
         return {"items": items}
 
     @mcp.tool()

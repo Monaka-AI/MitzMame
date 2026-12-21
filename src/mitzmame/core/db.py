@@ -61,6 +61,7 @@ class Document(Base):
     name: Mapped[str] = mapped_column(String(300))
     classification: Mapped[str | None] = mapped_column(String(20))
     split: Mapped[str | None] = mapped_column(String(10))  # dev|test（作業計画 P4a）
+    meta: Mapped[dict[str, Any] | None] = mapped_column()  # 元コーパス・レジスター・コアか など
 
 
 class Sentence(Base):
@@ -149,6 +150,7 @@ class Decision(Base):
     current_status: Mapped[str | None] = mapped_column(String(20))   # correct|incorrect|rule_diff|allowed|unsure
     proposal_status: Mapped[str | None] = mapped_column(String(20))  # correct|incorrect|allowed|unsure|na
     correct_analysis: Mapped[list[Any] | None] = mapped_column()
+    acceptable: Mapped[list[Any] | None] = mapped_column()  # ほかに認める解析の一覧（どちらも可）
     rule_diff_item: Mapped[str | None] = mapped_column(String(100))
     memo: Mapped[str | None] = mapped_column(Text)
     rule_version: Mapped[str | None] = mapped_column(String(50))
@@ -262,6 +264,24 @@ def make_engine(url: str | None = None) -> Engine:
 
 def init_db(engine: Engine) -> None:
     Base.metadata.create_all(engine)
+    _add_missing_columns(engine)
+
+
+def _add_missing_columns(engine: Engine) -> None:
+    """既にある作業用DB に、後から足した列（NULL を許すものだけ）を足す。消す・型を変える更新はしない"""
+    from sqlalchemy import inspect, text
+
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if not insp.has_table(table.name):
+                continue
+            have = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in have or not col.nullable:
+                    continue
+                ddl = col.type.compile(dialect=engine.dialect)
+                conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{col.name}" {ddl}'))
 
 
 def session_factory(engine: Engine) -> sessionmaker[Session]:

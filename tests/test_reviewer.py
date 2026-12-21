@@ -123,6 +123,35 @@ async def test_rules_in_prompt(loaded):
         await Reviewer(sf, llm, ref, ReviewSettings(dataset="E0", model_alias="fake", rule_version="テスト版")).run()
     joined = "\n".join(llm.prompts)
     assert "[rule:テスト版:同語異語判別規程/細則8/1]" in joined and "形状詞に後続する「で」は助動詞とする" in joined
+    # 節の見出しで当たったので、節の説明（目的）と条の一覧も渡す。前文は一覧に出さない
+    assert "[rule:テスト版:同語異語判別規程/細則8]" in joined and "条の一覧：" in joined
+    assert "仕分ける基準を定める" in joined and "- 前文" not in joined and "[rule:テスト版:同語異語判別規程/細則8/0]" not in joined
     with sf() as s:  # 規程の検索も mcp_call に残る
         tools = {c.tool for c in s.scalars(select(m.McpCall))}
     assert {"search_rules", "get_rule"} <= tools
+
+
+def test_score_article_uses_neighbors_and_direction():
+    from mitzmame.core.notation import parse_suws
+    from mitzmame.reviewer.rulekeys import context_terms, score_article
+    de = [parse_suws("で〈で【デ】助詞-格助詞〉"), parse_suws("で〈だ【ダ】助動詞・連用形-一般〉")]
+    after_keiyo = context_terms(de, {"surface": "静か", "lemma": "静か", "pos": "形状詞-一般"}, None)
+    after_noun = context_terms(de, {"surface": "学生", "lemma": "学生", "pos": "名詞-普通名詞-一般"}, None)
+    keiyo = "1  形状詞に後続する「で」は，助動詞一連用形とする。"
+    other = "9  上記のいずれにも該当しないものは格助詞とする。"
+    assert score_article(keiyo, after_keiyo) > score_article(other, after_keiyo)
+    assert score_article(keiyo, after_noun) < score_article(other, after_noun)
+    # 「格助詞後続」は後ろの語のこと。前に格助詞があっても点を足さない
+    v = [parse_suws("待つ〈待つ【マツ】動詞-一般・終止形-一般〉"), parse_suws("待つ〈待つ【マツ】動詞-一般・連体形-一般〉")]
+    head = "4  格助詞・係助詞後続"
+    before = context_terms(v, {"surface": "を", "lemma": "を", "pos": "助詞-格助詞"}, None)
+    after = context_terms(v, None, {"surface": "を", "lemma": "を", "pos": "助詞-格助詞"})
+    assert score_article(head, before) < score_article(head, after)
+
+
+def test_decision_evidence_text():
+    from mitzmame.reviewer.run import _evidence_text
+    t = _evidence_text({"id": "decision:x", "span_text": "で", "context": "外に出ない［で］待つ",
+                        "similar_points": ["同じ表層", "同じ候補"], "proposal_status": "correct",
+                        "proposed": "で〈て【テ】助詞-接続助詞〉", "correct_analysis": None, "acceptable": []})
+    assert t == "過去の判断（似ている点：同じ表層・同じ候補）：外に出ない［で］待つ\n正しい解析：で〈て【テ】助詞-接続助詞〉"
