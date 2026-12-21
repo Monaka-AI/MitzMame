@@ -124,3 +124,28 @@ def test_code_order():
     from mitzmame.reference.server import _code_order
     codes = ["a/2．10", "a/補則1", "a/2．9", "a/前文", "a/1#2", "a/1", "a/10"]
     assert sorted(codes, key=_code_order) == ["a/前文", "a/1", "a/1#2", "a/2．9", "a/2．10", "a/10", "a/補則1"]
+
+
+async def test_guidelines_when(sf, tmp_path):
+    p = tmp_path / "g.jsonl"
+    p.write_text("\n".join([
+        '{"code": "W-1", "keys": [], "when": {"pos_all": ["副詞", "形状詞"]}, "text": "副詞と形状詞なら副詞（作例）"}',
+        '{"code": "W-2", "keys": [], "when": {"pos_each": ["名詞-固有名詞-人名"], "diff_any": ["品詞（細分類）"]}, "text": "人名の種類（作例）"}',
+        '{"code": "W-3", "keys": ["町"], "when": {"diff_any": ["読み"]}, "text": "町の読み（作例）"}',
+        '{"code": "W-4", "keys": [], "text": "条件も語もない目安は引かない（作例）"}']), encoding="utf-8")
+    with sf() as s:
+        load_guidelines(s, p)
+    async with ReferenceClient(build_server(sf)) as rc:
+        ids = lambda r: [x["id"] for x in r["items"]]
+        r = await rc.call("search_guidelines", {"words": ["ばりばり"], "pos": [["副詞"], ["形状詞-一般"]], "diffs": ["品詞（大分類）"]})
+        assert ids(r) == ["guideline:W-1"]
+        # 人名が一部の候補にしかないときは引かない（pos_each）
+        r = await rc.call("search_guidelines", {"words": ["オ"], "pos": [["名詞-普通名詞-一般"], ["名詞-固有名詞-人名-姓"]],
+                                                "diffs": ["品詞（細分類）"]})
+        assert ids(r) == []
+        r = await rc.call("search_guidelines", {"words": ["ペ"], "pos": [["名詞-固有名詞-人名-一般"], ["名詞-固有名詞-人名-姓"]],
+                                                "diffs": ["品詞（細分類）"]})
+        assert ids(r) == ["guideline:W-2"]
+        # 語があっても条件（読みの違い）がなければ引かない。品詞・違いを渡さない呼び出しでも、条件のない目安は引ける
+        assert ids(await rc.call("search_guidelines", {"words": ["町"], "diffs": ["境界"]})) == []
+        assert ids(await rc.call("search_guidelines", {"words": ["町"], "diffs": ["読み"]})) == ["guideline:W-3"]

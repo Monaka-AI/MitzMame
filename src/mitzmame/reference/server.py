@@ -68,6 +68,27 @@ def _like_any(col, words: list[str]):
     return or_(*[col.like(f"% {w} %") for w in words if w])
 
 
+def _when_ok(when: dict | None, pos: list[list[str]] | None, diffs: list[str] | None) -> bool:
+    """目安の条件（when）を満たすか。品詞・違いが渡されていなければ、その条件のある目安は返さない
+
+    pos_all：どれかの候補に、それぞれの品詞（前方一致）が出る。pos_each：どの候補にも、その品詞が出る。
+    diff_any：候補どうしの違いの類型のどれかがある。
+    """
+    if not when:
+        return True
+    flat = [p for c in pos or [] for p in c]
+    need_pos = when.get("pos_all") or []
+    if need_pos and not (flat and all(any(p.startswith(n) for p in flat) for n in need_pos)):
+        return False
+    each = when.get("pos_each") or []
+    if each and not (pos and all(all(any(p.startswith(n) for p in c) for n in each) for c in pos)):
+        return False
+    need_diff = when.get("diff_any") or []
+    if need_diff and not (diffs and set(need_diff) & set(diffs)):
+        return False
+    return True
+
+
 def _code_order(code: str) -> tuple:
     """条の code を番号の順に並べるキー（2．10 は 2．9 の後、補則は番号の条の後、前文は先頭）"""
     last = code.rsplit("/", 1)[-1]
@@ -128,25 +149,33 @@ def build_server(sf: sessionmaker[Session]) -> MCPServer:
 
     @mcp.tool()
     def search_guidelines(words: list[str], status: str | None = None, limit: int = 10,
+                          pos: list[list[str]] | None = None, diffs: list[str] | None = None,
                           ctx: Context | None = None) -> dict:
-        """判定の目安（これまでに決まっていること）を、語（表層形・語彙素）で探す
+        """判定の目安（これまでに決まっていること）を、語（表層形・語彙素）と、候補の品詞・違いの類型で探す
+
+        目安に条件（when）があれば、それも満たすものだけ返す。語を持たない目安は条件だけで引く。
 
         Args:
             words: 表層形・語彙素の一覧（例 ["で", "て", "だ"]）
             status: decided（決定）/ under_revision（規程を修正中）/ open（未決）で絞る
             limit: 最大件数
+            pos: 候補ごとの品詞の一覧（例 [["副詞"], ["形状詞-一般"]]）
+            diffs: 候補どうしの違いの類型（境界・品詞（大分類）・品詞（細分類）・語彙素・読み・活用型・活用形・可能動詞）
         """
         t0, cc = time.perf_counter(), _context(ctx)
-        q = select(m.Guideline).where(_like_any(m.Guideline.keys_text, words))
+        q = select(m.Guideline).where(or_(_like_any(m.Guideline.keys_text, words), m.Guideline.keys_text == ""))
         if status:
             q = q.where(m.Guideline.status == status)
         q = q.where(or_(m.Guideline.corpus.is_(None), m.Guideline.corpus == cc.corpus)) if cc.corpus else \
             q.where(m.Guideline.corpus.is_(None))
         with sf() as s:
-            rows = s.scalars(q.order_by(m.Guideline.code).limit(min(limit, 50))).all()
+            # 語を持たない目安は、条件（when）があるときだけ引く（JSON の null は SQL の NULL にならないのでここで見る）
+            rows = [r for r in s.scalars(q.order_by(m.Guideline.code))
+                    if (r.keys or r.when) and _when_ok(r.when, pos, diffs)]
             items = [{"id": f"guideline:{r.code}", "status": r.status, "text": r.text, "examples": r.examples,
-                      "rule_ref": r.rule_ref} for r in rows]
-        log("search_guidelines", {"words": words, "status": status}, cc, [x["id"] for x in items], t0)
+                      "rule_ref": r.rule_ref} for r in rows[: min(limit, 50)]]
+        log("search_guidelines", {"words": words, "status": status, "pos": pos, "diffs": diffs}, cc,
+            [x["id"] for x in items], t0)
         return {"items": items}
 
     @mcp.tool()

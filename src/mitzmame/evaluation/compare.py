@@ -56,7 +56,7 @@ def run_label(run: m.AnalysisRun) -> str:
             dec = "判断なし"
         else:
             dec = f"判断:{'類似' if st.get('similar_decisions') else '語の一致'}{md}"
-        ev = f"{rules}・{dec}"
+        ev = f"{rules}・{dec}" + ("・目安" if st.get("guidelines") else "")
     return f"{run.model}/{run.prompt_version} {ev}"
 
 

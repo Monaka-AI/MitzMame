@@ -19,10 +19,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..core import db as m
+from ..core.diff import classify
 from ..core.models import Suw
 from ..core.notation import format_suws
 from ..reference.similar import pos_signature
-from .rulekeys import context_terms, is_general, rule_queries, score_article
+from .rulekeys import context_terms, is_general, potential_verb, rule_queries, score_article
 from ..reference.client import ReferenceClient
 from .llm import ChatLLM, check_destination
 
@@ -185,7 +186,9 @@ class Reviewer:
                                           "exclude_test_documents": self.s.exclude_test_documents,
                                           "rule_version": self.s.rule_version, "max_rules": self.s.max_rules,
                                           "max_decisions": self.s.max_decisions,
-                                          "similar_decisions": self.s.similar_decisions, "temperature": 0, "seed": 0})
+                                          "similar_decisions": self.s.similar_decisions,
+                                          "guidelines": len(s.scalars(select(m.Guideline.id)).all()),
+                                          "temperature": 0, "seed": 0})
             s.add(run)
             s.commit()
             return run
@@ -221,7 +224,11 @@ class Reviewer:
                    destination=self.llm.spec.destination, rule_version=self.s.rule_version,
                    exclude_documents=test_docs if self.s.exclude_test_documents else [])
         items: list[dict] = []
-        g = await self.ref.call("search_guidelines", {"words": words, "limit": self.s.max_evidence}, **ctx)
+        cands = [[Suw(**x) for x in c] for c in flag.candidates]
+        diffs = sorted({k.value for o in cands[1:] for k in classify(cands[0], o)} | potential_verb(cands)) if cands else []
+        pos = [[x.pos for x in c if x.pos] for c in cands]
+        g = await self.ref.call("search_guidelines", {"words": words, "limit": self.s.max_evidence,
+                                                      "pos": pos, "diffs": diffs}, **ctx)
         items += g["items"]
         items = items[: self.s.max_evidence]
         if self.s.max_decisions > 0:

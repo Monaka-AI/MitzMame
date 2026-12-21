@@ -47,6 +47,11 @@ def load_guidelines(s: Session, path: Path) -> int:
         {"code": "A-03", "status": "decided", "keys": ["で", "て"],
          "text": "「〜ないで」の「で」は接続助詞「て」とする",
          "examples": [{"ok": "出ないで〈…〉"}], "rule_ref": null, "corpus": null}
+
+    keys のほかに when（当てはまる条件）を書ける。keys が空なら when だけで引く::
+
+        {"code": "1.6-06", "keys": [], "when": {"pos_all": ["副詞", "形状詞"]},
+         "text": "「〜の」が続く語で、副詞と形状詞の両方の候補があれば副詞"}
     """
     n = 0
     with open(path, encoding="utf-8") as f:
@@ -62,6 +67,7 @@ def load_guidelines(s: Session, path: Path) -> int:
             g.text = d["text"]
             g.examples = d.get("examples", [])
             g.rule_ref = d.get("rule_ref")
+            g.when = d.get("when") or None
             s.add(g)
             n += 1
     s.commit()

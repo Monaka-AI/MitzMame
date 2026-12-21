@@ -155,3 +155,11 @@ def test_decision_evidence_text():
                         "similar_points": ["同じ表層", "同じ候補"], "proposal_status": "correct",
                         "proposed": "で〈て【テ】助詞-接続助詞〉", "correct_analysis": None, "acceptable": []})
     assert t == "過去の判断（似ている点：同じ表層・同じ候補）：外に出ない［で］待つ\n正しい解析：で〈て【テ】助詞-接続助詞〉"
+
+
+def test_potential_verb():
+    from mitzmame.core.models import Suw
+    from mitzmame.reviewer.rulekeys import potential_verb
+    v = lambda lemma, r: [Suw(start=0, end=2, surface="きれ", lemma=lemma, lemma_reading=r, pos="動詞-非自立可能")]
+    assert potential_verb([v("切る", "キル"), v("切れる", "キレル")]) == {"可能動詞"}
+    assert potential_verb([v("行う", "オコナウ"), v("行く", "イク")]) == set()

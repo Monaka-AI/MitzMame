@@ -158,3 +158,16 @@ def score_article(text: str, terms: Terms) -> int:
     if any(h in head for h in CATCH_ALL_HEADS):
         score += 2
     return score
+
+
+# 五段動詞の語尾（ウ段）→ 可能動詞の語尾（エ段）。読みはカタカナ
+_U_TO_E = dict(zip("ウクグスツヌブムル", "エケゲセテネベメレ"))
+
+
+def potential_verb(cands: list[list[Suw]]) -> set[str]:
+    """候補に、動詞とその可能動詞（切る／切れる、書く／書ける）の組があれば {"可能動詞"}"""
+    readings = {x.lemma_reading for c in cands for x in c if x.pos.startswith("動詞") and x.lemma_reading}
+    for r in readings:
+        if len(r) >= 2 and r[-1] in _U_TO_E and r[:-1] + _U_TO_E[r[-1]] + "ル" in readings:
+            return {"可能動詞"}
+    return set()

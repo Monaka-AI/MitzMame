@@ -301,7 +301,7 @@ def eval_compare(
 
     with _sf(db)() as s:
         c = build(s, dataset, runs=run or None, subsets=kv(subset, ":"), by=by or [], labels=kv(label, "="),
-                  include_partial=include_partial, pairs=list(kv(pair, ":").items()) if pair else None)
+                  include_partial=include_partial, pairs=[(a, b) for x in pair for a, b in kv([x], ":").items()] if pair else None)
         text = to_markdown(c) if fmt == "md" else json.dumps(to_dict(c), ensure_ascii=False, indent=1, default=str)
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)

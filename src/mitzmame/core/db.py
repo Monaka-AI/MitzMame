@@ -170,6 +170,9 @@ class Guideline(Base):
     text: Mapped[str] = mapped_column(Text)
     examples: Mapped[list[Any]] = mapped_column(default=list)
     rule_ref: Mapped[str | None] = mapped_column(String(100))
+    # 当てはまる条件（keys と AND）。{"pos_all": [候補にすべて出る品詞（前方一致）], "diff_any": [違いの類型のどれか]}
+    # keys が空の目安は、この条件だけで引く
+    when: Mapped[dict[str, Any] | None] = mapped_column()
 
 
 class Rule(Base):
