@@ -84,3 +84,42 @@ def test_add_missing_columns(tmp_path):
     assert "acceptable" not in {x["name"] for x in inspect(eng).get_columns("decision")}
     m.init_db(eng)
     assert "acceptable" in {x["name"] for x in inspect(eng).get_columns("decision")}
+
+
+def test_compare_runs(tmp_path, sf):
+    from mitzmame.evaluation.compare import BASELINE, RANK1, build, sign_test, to_dict, to_markdown
+    rows, _ = convert_workbook(_book(tmp_path), "T", classification="public")
+    write_jsonl(rows, tmp_path / "t.jsonl")
+    with sf() as s:
+        import_replay(s, tmp_path / "t.jsonl", "T")
+        flags = s.scalars(select(m.Flag)).all()
+        ids = {}
+        for name, choice, settings in [("A", 2, {"evidence": "embed", "max_rules": 3, "max_decisions": 3,
+                                                  "similar_decisions": True}),
+                                       ("B", 1, {"evidence": "none"})]:
+            run = m.AnalysisRun(kind="review", name="T", model="fake", prompt_version="choose_v3", settings=settings)
+            s.add(run)
+            s.flush()
+            for f in flags:
+                s.add(m.Proposal(run_id=run.id, flag_id=f.id, layer="llm", model="fake", choice=choice, valid=True,
+                                 confidence="high", evidence=[]))
+            ids[name] = str(run.id)
+        s.commit()
+        c = build(s, "T", subsets={"ブログ・人": "doc.register=Yahoo!ブログ,extra.judgment_source=human"},
+                  by=["doc.register"], labels={ids["A"]: "A"})
+        sys = {x.key: x for x in c.systems}
+        assert [x.key for x in c.systems] == [RANK1, BASELINE, ids["A"], ids["B"]]
+        assert sys[ids["B"]].label == "fake/choose_v3 根拠なし"
+        # 判定のある 7 箇所。A は候補2（試行の選択）を選ぶので、基準と同じ 5/7
+        a, b = sys[ids["A"]], sys[ids["B"]]
+        assert c.rate(a, c.items)["k"] == 5 and c.rate(a, c.items)["n"] == 7
+        assert c.rate(b, c.items)["k"] == 2
+        assert len(c.subsets["ブログ・人"]) == 5  # ブログの人の判定 1〜5（差なしの 7 と白書は入らない）
+        ch = c.changes(a, c.items)
+        assert ch["recall"] == (4, 4) and ch["harm"] == (1, 2)  # どちらも可（3）は害にしない
+        assert c.paired(a, b) == {"items": 7, "plus": 4, "minus": 1, "p": sign_test(4, 1)}
+        assert (ids["B"], ids["A"]) in c.pairs and (ids["A"], BASELINE) in c.pairs
+        md = to_markdown(c)
+        assert "| A | 71%（5/7、" in md and "## 内訳：doc.register" in md
+        assert to_dict(c)["systems"][2]["changes"]["recall"] == (4, 4)
+    assert sign_test(0, 0) == 1.0 and round(sign_test(17, 0), 6) == round(2 / 2 ** 17, 6)

@@ -274,6 +274,43 @@ def eval_run(run_id: str, dataset: Optional[str] = typer.Option(None), out: Opti
     typer.echo(text)
 
 
+@eval_app.command("compare")
+def eval_compare(
+    dataset: str = typer.Option(..., help="データセット名"),
+    run: list[str] = typer.Option(None, "--run", help="比べる review の実行 ID（繰り返し可。省略時はすべて）"),
+    subset: list[str] = typer.Option(None, "--subset", help="部分集合「名前:項目=値」（例 人の判定:extra.judgment_source=human）"),
+    by: list[str] = typer.Option(None, "--by", help="内訳の項目（extra.X・doc.X・split。例 doc.register）"),
+    label: list[str] = typer.Option(None, "--label", help="表示名「実行 ID=名前」（rank1・baseline も可）"),
+    pair: list[str] = typer.Option(None, "--pair", help="同じ箇所で比べる組「左:右」（実行 ID の先頭 8 文字以上、rank1、baseline）"),
+    include_partial: bool = typer.Option(False, help="判定のある箇所を全部流していない実行も入れる"),
+    fmt: str = typer.Option("md", "--format", help="md|json"),
+    out: Optional[Path] = typer.Option(None, help="書き出し先"),
+    db: Optional[str] = DbOpt,
+) -> None:
+    """実行どうしを、判定のある箇所で比べる（正解率・再現率・害・内訳・同じ箇所での比べ合い）"""
+    from .evaluation.compare import build, to_dict, to_markdown
+
+    def kv(xs: list[str] | None, sep: str) -> dict[str, str]:
+        d = {}
+        for x in xs or []:
+            k, ok, v = x.partition(sep)
+            if not ok:
+                raise typer.BadParameter(f"「{sep}」で区切ってください: {x}")
+            d[k] = v
+        return d
+
+    with _sf(db)() as s:
+        c = build(s, dataset, runs=run or None, subsets=kv(subset, ":"), by=by or [], labels=kv(label, "="),
+                  include_partial=include_partial, pairs=list(kv(pair, ":").items()) if pair else None)
+        text = to_markdown(c) if fmt == "md" else json.dumps(to_dict(c), ensure_ascii=False, indent=1, default=str)
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+        typer.echo(f"ok: {out}")
+    else:
+        typer.echo(text)
+
+
 def _monaka_config(config: Path):
     from .analyzer.client import MonakaConfig
     if not config.exists():
