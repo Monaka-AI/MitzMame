@@ -4,7 +4,7 @@
 判定のある箇所で採点して比べる。score.py の採点（gold_for・verdict）をそのまま使う。
 
 - 正解率（Wilson の 95% 信頼区間）と無効の数
-- 直すべき箇所の再現率・直さなくてよい箇所の害・変えた箇所の当たり
+- 直すべき箇所の再現率・直さなくてよい箇所の副作用・変更の正解率
 - 部分集合（例 extra.judgment_source=human）と内訳（例 doc.register、extra.error_type）
 - 同じ箇所での比べ合い（片方だけ正しい箇所の数と、符号検定の p）
 - 確信度・処理時間・プロンプトの長さ・MCP の呼び出し・引用された根拠
@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..core import db as m
+from ..reviewer.llm import reasoning_text
 from .score import gold_for, verdict, wilson
 
 RANK1 = "rank1"
@@ -57,7 +58,15 @@ def run_label(run: m.AnalysisRun) -> str:
         else:
             dec = f"判断:{'類似' if st.get('similar_decisions') else '語の一致'}{md}"
         ev = f"{rules}・{dec}" + ("・目安" if st.get("guidelines") else "")
-    return f"{run.model}/{run.prompt_version} {ev}"
+    return f"{run.model}/{run.prompt_version} {ev}" + ("・思考" if thinking_enabled(st.get("params") or {}) else "")
+
+
+def thinking_enabled(params: dict) -> bool:
+    """呼び出しの設定で、考える出力を有効にしたか（enable_thinking・thinking・reasoning_effort）"""
+    body = params.get("extra_body") or {}
+    kw = body.get("chat_template_kwargs") or params.get("chat_template_kwargs") or {}
+    return bool(kw.get("enable_thinking") or kw.get("thinking") or params.get("reasoning_effort")
+                or body.get("reasoning_effort"))
 
 
 def field_value(key: str, flag: m.Flag, doc: m.Document) -> Any:
@@ -173,7 +182,10 @@ def build(s: Session, dataset: str, runs: list[str] | None = None, subsets: dict
         if not runs and not include_partial and not all(f in props for f in items):
             continue
         calls = s.scalars(select(m.LlmCall).where(m.LlmCall.run_id == run.id)).all()
-        toks = [((c.response or {}).get("usage") or {}).get("prompt_tokens") or 0 for c in calls]
+        usage = [((c.response or {}).get("usage") or {}) for c in calls]
+        toks = [u.get("prompt_tokens") or 0 for u in usage]
+        outs = [u.get("completion_tokens") or 0 for u in usage]
+        thinks = [len(reasoning_text(c.response or {})) for c in calls]
         mcp = Counter(c.tool for c in s.scalars(select(m.McpCall).where(m.McpCall.run_id == str(run.id))))
         with_rules = sum(1 for c in calls if "[rule:" in (c.request or {}).get("messages", [{}])[-1].get("content", ""))
         with_dec = sum(1 for c in calls if "[decision:" in (c.request or {}).get("messages", [{}])[-1].get("content", ""))
@@ -181,7 +193,8 @@ def build(s: Session, dataset: str, runs: list[str] | None = None, subsets: dict
         warnings = Counter((p.error or "").split(":")[0] for p in props.values() if p.error)
         info = {"calls": len(calls), "errors": sum(1 for c in calls if c.error),
                 "sec_per_item": sum(c.elapsed_ms or 0 for c in calls) / max(1, len(calls)) / 1000,
-                "prompt_tokens": sum(toks) / max(1, len(toks)), "mcp_calls": dict(mcp),
+                "prompt_tokens": sum(toks) / max(1, len(toks)), "completion_tokens": sum(outs) / max(1, len(outs)),
+                "thinking_chars": sum(thinks) / max(1, len(thinks)), "mcp_calls": dict(mcp),
                 "with_rules": with_rules, "with_decisions": with_dec, "cited": cited, "warnings": dict(warnings)}
         key = str(run.id)
         systems.append(System(key, labels.get(key, run_label(run)), props, run, info))
@@ -238,9 +251,9 @@ def to_markdown(c: Comparison, top_cited: int = 10) -> str:
         out.append(f"| {x.label} | " + " | ".join(_pct(r) for r in rs) + f" | {rs[0]['invalid']} |")
 
     out += ["", "## 直すべき箇所・直さなくてよい箇所", "",
-            "再現率＝候補1が誤りの箇所を正しく直した割合。害＝候補1が正しい箇所を、誤りに変えた数（「どちらも可」のもう一方に変えたのは害にしない）。"
-            "当たり＝変えた箇所のうち正しかった割合。", "",
-            "| 構成 | 再現率 | 害 | 変えた | 当たり |", "|---|---|---|---|---|"]
+            "再現率＝候補1が誤りの箇所を正しく直した割合。副作用＝候補1が正しい箇所を、誤りに変えた数（「どちらも可」のもう一方に変えたのは数えない）。"
+            "変更の正解率＝候補1から変えた箇所のうち、変えた先が正しかった割合。", "",
+            "| 構成 | 再現率 | 副作用 | 変えた | 変更の正解率 |", "|---|---|---|---|---|"]
     for x in c.systems:
         if x.key == RANK1:
             continue
@@ -270,14 +283,14 @@ def to_markdown(c: Comparison, top_cited: int = 10) -> str:
             conf = c.confidence(x)
             out.append(f"| {x.label} | " + "、".join(f"{k} {_pct(r)}" for k, r in conf.items()) + " |")
         out += ["", "## 実行の情報", "",
-                "| 構成 | 実行 ID | プロンプト | 呼び出し | エラー | 1箇所の秒 | プロンプトのトークン | 規程を渡した | 判断を渡した | MCP の呼び出し | 警告 |",
-                "|---|---|---|---|---|---|---|---|---|---|---|"]
+                "| 構成 | 実行 ID | プロンプト | 呼び出し | エラー | 1箇所あたりの応答時間（秒） | プロンプトのトークン | 出力のトークン | 考えた文字数 | 規程を渡した | 判断を渡した | MCP の呼び出し | 警告 |",
+                "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for x in reviews:
             i = x.info
             mcp = "、".join(f"{k} {v}" for k, v in sorted(i["mcp_calls"].items())) or "-"
             warn = "、".join(f"{k} {v}" for k, v in i["warnings"].items()) or "-"
             out.append(f"| {x.label} | `{x.key}` | {x.run.prompt_version} | {i['calls']} | {i['errors']} | {i['sec_per_item']:.1f} | "
-                       f"{i['prompt_tokens']:.0f} | {i['with_rules']} | {i['with_decisions']} | {mcp} | {warn} |")
+                       f"{i['prompt_tokens']:.0f} | {i['completion_tokens']:.0f} | {i['thinking_chars']:.0f} | {i['with_rules']} | {i['with_decisions']} | {mcp} | {warn} |")
         if top_cited:
             out += ["", "## よく引用された根拠", ""]
             for x in reviews:

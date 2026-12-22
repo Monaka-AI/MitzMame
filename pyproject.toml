@@ -19,7 +19,11 @@ dependencies = [
 
 [project.optional-dependencies]
 llm = ["litellm"]
-dev = ["pytest", "anyio"]
+dev = ["pytest", "anyio", "httpx"]
+# Web API（mitzmame serve。docs/api.md）
+api = ["fastapi", "uvicorn"]
+# QLoRA の学習（GPU 機。torch は CUDA に合う版を先に入れる。docs/runbook-qlora.md）
+train = ["torch", "transformers", "peft", "trl", "bitsandbytes", "datasets", "accelerate"]
 
 [project.scripts]
 mitzmame = "mitzmame.cli:app"

@@ -1,0 +1,108 @@
+"""考える出力の読み取り、評価の束（eval bundle）と実行の取り込み（eval merge-runs）"""
+
+from pathlib import Path
+
+import pytest
+from sqlalchemy import func, select
+
+from mitzmame.core import db as m
+from mitzmame.evaluation.bundle import BundleError, make_bundle, merge_runs
+from mitzmame.evaluation.compare import build, thinking_enabled
+from mitzmame.reference.client import ReferenceClient
+from mitzmame.reference.loaders import load_guidelines, load_rules
+from mitzmame.reference.server import build_server
+from mitzmame.reviewer.dataset import import_replay
+from mitzmame.reviewer.llm import LiteLLMChat, LLMResult, ModelSpec, parse_json, reasoning_text, strip_thinking
+from mitzmame.reviewer.run import Reviewer, ReviewSettings
+
+DATA = Path(__file__).parent / "data"
+
+
+def test_strip_thinking_and_parse():
+    assert parse_json('<think>候補2は…{"choice": 9}</think>\n{"choice": 1}') == {"choice": 1}
+    assert parse_json('考えた内容（開きタグはテンプレート側）</think>```json\n{"choice": 2}\n```') == {"choice": 2}
+    assert strip_thinking("<think>途中で切れた") == ""
+    assert strip_thinking('{"choice": 1}') == '{"choice": 1}'
+    with pytest.raises(ValueError):
+        parse_json("<think>途中で切れた")
+
+
+def test_reasoning_text_and_params():
+    raw = {"choices": [{"message": {"content": '{"choice": 1}', "reasoning_content": "まず規程を見る"}}]}
+    assert reasoning_text(raw) == "まず規程を見る"
+    raw = {"choices": [{"message": {"content": '<think>まず規程</think>{"choice": 1}'}}]}
+    assert reasoning_text(raw) == "まず規程"
+    assert reasoning_text({}) == ""
+    spec = ModelSpec(alias="x", model="hosted_vllm/x", extra={"api_key": "secret", "max_tokens": 16384,
+                                                              "extra_body": {"chat_template_kwargs": {"enable_thinking": True}}})
+    p = LiteLLMChat(spec).params()
+    assert "api_key" not in p and p["max_tokens"] == 16384
+    assert thinking_enabled(p)
+    assert not thinking_enabled({"temperature": 0})
+    assert thinking_enabled({"reasoning_effort": "high"})
+
+
+class FixedLLM:
+    def __init__(self, alias: str, choice: int):
+        self.spec, self.choice = ModelSpec(alias=alias, model=f"fake/{alias}"), choice
+
+    async def complete(self, messages, schema):
+        n = schema["properties"]["choice"]["maximum"]
+        return LLMResult({"choice": min(self.choice, n), "confidence": "high", "reason": "", "evidence": [],
+                          "abstain": False}, {"choices": [{"message": {"content": "{}", "reasoning_content": "考えた"}}]}, 5.0)
+
+
+async def _review(sf, alias: str, choice: int) -> str:
+    async with ReferenceClient(build_server(sf)) as ref:
+        run = await Reviewer(sf, FixedLLM(alias, choice), ref,
+                             ReviewSettings(dataset="E0", model_alias=alias, prompt="choose_v3")).run()
+    return str(run.id)
+
+
+@pytest.mark.anyio
+async def test_bundle_and_merge(tmp_path):
+    src = tmp_path / "work.sqlite"
+    sf = m.session_factory(e := m.make_engine(f"sqlite:///{src}"))
+    m.init_db(e)
+    with sf() as s:
+        import_replay(s, DATA / "replay_sample.jsonl", "E0")
+        load_guidelines(s, DATA / "guidelines_sample.jsonl")
+        load_rules(s, DATA / "rules_sample.jsonl")
+    first = await _review(sf, "local-a", 1)
+    e.dispose()
+
+    out = tmp_path / "bundle" / "E0.sqlite"
+    man = make_bundle(src, out, "E0")
+    assert man["counts"]["removed_runs"] == 1 and man["counts"]["flags"] == 4
+    assert man["corpora"] == [{"name": "テスト", "classification": "internal"}]
+    assert (tmp_path / "bundle" / "E0.json").exists()
+    with pytest.raises(BundleError):
+        make_bundle(src, out, "E0")  # 上書きしない
+
+    bsf = m.session_factory(be := m.make_engine(f"sqlite:///{out}"))
+    with bsf() as s:
+        assert s.scalar(select(func.count()).select_from(m.LlmCall)) == 0
+        assert s.scalar(select(func.count()).select_from(m.Proposal)) == 4  # 基準の提案は残る
+        assert s.scalar(select(func.count()).select_from(m.Rule)) > 0
+    # 別の環境で流した（つもり）
+    remote = await _review(bsf, "big-think", 2)
+    be.dispose()
+
+    assert merge_runs(f"sqlite:///{out}", f"sqlite:///{src}") == [remote]
+    assert merge_runs(f"sqlite:///{out}", f"sqlite:///{src}") == []  # 二度は取り込まない
+    sf = m.session_factory(e := m.make_engine(f"sqlite:///{src}"))
+    with sf() as s:
+        c = build(s, "E0", runs=[first, remote], pairs=[(first, remote)])
+        assert len([x for x in c.systems if x.run is not None and x.run.kind == "review"]) == 2
+        info = next(x.info for x in c.systems if x.key == remote)
+        assert info["thinking_chars"] == 3 and info["calls"] == 4
+        s.add(m.Corpus(name="ほか", classification="restricted"))
+        s.commit()
+    e.dispose()
+    with pytest.raises(BundleError, match="以外のコーパス"):
+        make_bundle(src, tmp_path / "x.sqlite", "E0")
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"

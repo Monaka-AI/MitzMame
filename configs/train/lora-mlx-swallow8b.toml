@@ -1,0 +1,24 @@
+# この Mac（Apple Silicon）で、流れを確かめるための小さな学習。4bit のモデルに LoRA（QLoRA にあたる）
+#   mitzmame train run configs/train/lora-mlx-swallow8b.toml
+# 学習中は mlx_lm.server を止める（16GB ではメモリが足りない）
+name = "swallow8b-mlx-smoke"
+backend = "mlx"
+base_model = "mlx-community/Llama-3.1-Swallow-8B-Instruct-v0.5-4bit"
+data_dir = "data/train/trial202611-core-choose_v3"
+output_dir = "data/train/runs/swallow8b-mlx-smoke"
+mlx_python = ".venv-mlx/bin/python"
+
+[lora]
+r = 8
+dropout = 0.0
+num_layers = 8              # 上の 8 層だけ（メモリを抑える）
+mlx_scale = 20.0
+
+[train]
+epochs = 0.1                # 確かめるだけ（数回で止める）
+learning_rate = 1e-5
+batch_size = 1
+grad_accum = 1
+max_seq_len = 5120          # 最も長い例は 4,269 トークン。切れると答えが消えて損失が nan になる（train run が学習の前に数える）
+eval_steps = 5
+save_steps = 5

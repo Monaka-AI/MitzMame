@@ -182,6 +182,14 @@ class Reviewer:
         self.sf, self.llm, self.ref, self.s = sf, llm, reference, settings
         self.prompt = Prompt.load(settings.prompt)
 
+    def _params(self) -> dict:
+        """呼び出しの設定（温度・出力の上限・考えるかどうかなど）。偽の LLM では空"""
+        f = getattr(self.llm, "params", None)
+        if not callable(f):
+            return {}
+        params = f()
+        return {"params": params} | {k: params[k] for k in ("temperature", "seed") if k in params}
+
     def _start_run(self, resume: uuid.UUID | None) -> m.AnalysisRun:
         with self.sf() as s:
             if resume is not None:
@@ -198,7 +206,7 @@ class Reviewer:
                                           "max_decisions": self.s.max_decisions,
                                           "similar_decisions": self.s.similar_decisions,
                                           "guidelines": len(s.scalars(select(m.Guideline.id)).all()),
-                                          "temperature": 0, "seed": 0})
+                                          "temperature": 0, "seed": 0, **self._params()})
             s.add(run)
             s.commit()
             return run
@@ -315,10 +323,9 @@ class Reviewer:
             out.append({"id": it["id"], "title": it["title"], "text": text})
         return out
 
-    async def review_flag(self, run_id: uuid.UUID, flag: m.Flag, sent: m.Sentence, doc: m.Document,
-                          corpus: m.Corpus, test_docs: list[str] | None = None) -> m.Proposal:
-        """1つの疑義を流して、提案と LLM の呼び出しを記録する（待ち行列のワーカーも使う）"""
-        check_destination(self.llm.spec, doc.classification or corpus.classification)
+    async def build_messages(self, run_id: uuid.UUID | str, flag: m.Flag, sent: m.Sentence, corpus: m.Corpus,
+                             test_docs: list[str] | None = None) -> tuple[list[dict], list[dict], list[str]]:
+        """プロンプト（system・user）、渡した根拠、候補の表記を作る（学習データの書き出しも同じものを使う）"""
         ev = await self._gather_evidence(flag, sent, corpus, str(run_id), test_docs or [])
         ev_view = [{"id": e["id"], "text": _evidence_text(e)} for e in ev]
         cands = [format_suws([Suw(**x) for x in c]) for c in flag.candidates]
@@ -329,6 +336,13 @@ class Reviewer:
         msgs = self.prompt.messages(text=sent.text, start=flag.start, end=flag.end, candidates=cands,
                                     context_before=before, context_after=after,
                                     evidence=ev_view, rule_version=self.s.rule_version)
+        return msgs, ev, cands
+
+    async def review_flag(self, run_id: uuid.UUID, flag: m.Flag, sent: m.Sentence, doc: m.Document,
+                          corpus: m.Corpus, test_docs: list[str] | None = None) -> m.Proposal:
+        """1つの疑義を流して、提案と LLM の呼び出しを記録する（待ち行列のワーカーも使う）"""
+        check_destination(self.llm.spec, doc.classification or corpus.classification)
+        msgs, ev, cands = await self.build_messages(run_id, flag, sent, corpus, test_docs)
         res = await self.llm.complete(msgs, output_schema(len(cands)))
         out, err = validate_output(res.content, len(cands), {e["id"] for e in ev}) if res.error is None else (None, res.error)
         with self.sf() as s:

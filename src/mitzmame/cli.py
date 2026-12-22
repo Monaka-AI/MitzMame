@@ -307,6 +307,37 @@ def eval_run(run_id: str, dataset: Optional[str] = typer.Option(None), out: Opti
     typer.echo(text)
 
 
+@eval_app.command("bundle")
+def eval_bundle(
+    dataset: str = typer.Option(..., help="データセット名"),
+    src: Path = typer.Option(..., help="元の作業用DB（SQLite のファイル）。データセット・規程・目安を入れたもの"),
+    out: Path = typer.Option(..., help="束の出力先（.sqlite）。同じ場所に manifest（.json）も書く"),
+    force: bool = typer.Option(False, help="出力先があれば上書きする"),
+) -> None:
+    """別の環境で評価を流すための束を作る（評価の実行の記録を除く。docs/runbook-large-model.md）"""
+    from .evaluation.bundle import BundleError, make_bundle
+    try:
+        man = make_bundle(src, out, dataset, force=force)
+    except BundleError as e:
+        raise typer.BadParameter(str(e))
+    typer.echo(json.dumps(man, ensure_ascii=False, indent=1))
+
+
+@eval_app.command("merge-runs")
+def eval_merge_runs(
+    src: str = typer.Option(..., help="取り込む元の DB の URL（別の環境で評価を流した束。例 sqlite:///data/runs/x/bundle.sqlite）"),
+    run: list[str] = typer.Option(None, "--run", help="取り込む実行 ID（繰り返し可。省略時は取り込み先にないものすべて）"),
+    db: Optional[str] = DbOpt,
+) -> None:
+    """別の環境で流した評価の実行を取り込む（同じ箇所で比べるため。docs/runbook-large-model.md）"""
+    from .evaluation.bundle import BundleError, merge_runs
+    try:
+        done = merge_runs(src, m.database_url(db), run or None)
+    except BundleError as e:
+        raise typer.BadParameter(str(e))
+    typer.echo("\n".join(done) or "取り込む実行はありません")
+
+
 @eval_app.command("compare")
 def eval_compare(
     dataset: str = typer.Option(..., help="データセット名"),
@@ -381,6 +412,8 @@ def analyze(text: str, nbest: int = typer.Option(0, help="N-best の件数（0 �
 
 
 from . import cli_queue  # noqa: E402,F401  queue・worker・proposals のコマンドを登録する
+from . import cli_train  # noqa: E402,F401  train のコマンドを登録する
+from . import cli_api  # noqa: E402,F401  serve のコマンドを登録する
 
 if __name__ == "__main__":
     app()

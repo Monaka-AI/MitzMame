@@ -1,0 +1,31 @@
+# GPU 機で QLoRA（4bit）。docs/runbook-qlora.md
+#   mitzmame train run configs/train/qlora-llmjp8b.toml
+name = "llmjp8b-choose-v3"
+backend = "hf"                                   # hf：transformers＋PEFT＋TRL＋bitsandbytes（NVIDIA の GPU）
+base_model = "llm-jp/llm-jp-4.1-8b-instruct"     # Hugging Face のモデル名か、置いた場所。学習の前に依頼者と決める
+data_dir = "data/train/trial202611-core-choose_v3"
+output_dir = "data/train/runs/llmjp8b-choose-v3"
+# served_name = "llmjp8b-ft"                     # vLLM での LoRA の名前（省略時は name）
+
+[lora]
+r = 16
+alpha = 32
+dropout = 0.05
+target_modules = "all-linear"
+
+[train]
+epochs = 3
+learning_rate = 2e-4
+batch_size = 2
+grad_accum = 8
+max_seq_len = 5120          # 最も長い例は 4,269 トークン（train run が学習の前に数えて、超えれば止める）
+seed = 0
+completion_only = true      # 答え（JSON）の部分だけで損失を取る
+eval_steps = 20
+save_steps = 50
+
+[quant]
+bits = 4                    # 4：QLoRA、16：量子化しない LoRA（比べるとき）
+quant_type = "nf4"
+double_quant = true
+compute_dtype = "bfloat16"

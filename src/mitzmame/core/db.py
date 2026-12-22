@@ -176,6 +176,7 @@ class Decision(Base):
     rule_diff_item: Mapped[str | None] = mapped_column(String(100))
     memo: Mapped[str | None] = mapped_column(Text)
     rule_version: Mapped[str | None] = mapped_column(String(50))
+    meta: Mapped[dict[str, Any] | None] = mapped_column()  # 判定のときの状況（選んだ候補を推していたモデル、記録した画面など）
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
