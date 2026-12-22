@@ -1,5 +1,22 @@
 # LLM の別名と接続先（LiteLLM）。destination = "external" のモデルには「公開」のデータしか送らない
 
+# 待ち行列（mitzmame queue・worker）で流すときの既定。docs/multi-llm-design.md
+[queue]
+prompt = "choose_v3"
+rule_version = "第4版"
+max_rules = 3
+max_decisions = 3
+on_demand_priority = 10   # オンデマンドの依頼は自動の依頼（0）より先に流す
+external_context = 1      # 外部の LLM に送る前後の文の数
+
+# 外部 API のモデルの例（公開のデータだけ。キーは環境変数から）：
+# [models.reviewer-external-example]
+# model = "provider/model-name"
+# destination = "external"
+# api_key_env = "EXAMPLE_API_KEY"
+# auto = ["import"]
+# daily_limit = 500       # 1日の呼び出し数の上限
+
 [models.reviewer-gemma4-31b]
 model = "hosted_vllm/google/gemma-4-31b-it"
 api_base = "http://127.0.0.1:8000/v1"
@@ -22,6 +39,7 @@ model = "openai/mlx-community/Llama-3.1-Swallow-8B-Instruct-v0.5-4bit"
 api_base = "http://127.0.0.1:8010/v1"
 api_key = "local"   # OpenAI 互換の口なので形だけ。外には出ない
 destination = "local"
+auto = ["import", "update"]   # 取り込み・更新のときに解析を積む（mitzmame worker が流す）
 
 # この Mac で動かす小型モデル（MLX、Qwen3.5-9B、考える出力は止める）。起動：
 #   HF_HUB_OFFLINE=1 .venv-mlx/bin/mlx_lm.server --model mlx-community/Qwen3.5-9B-4bit --host 127.0.0.1 --port 8011 --chat-template-args '{"enable_thinking":false}'
@@ -30,3 +48,4 @@ model = "openai/mlx-community/Qwen3.5-9B-4bit"
 api_base = "http://127.0.0.1:8011/v1"
 api_key = "local"   # OpenAI 互換の口なので形だけ。外には出ない
 destination = "local"
+auto = ["import", "update"]   # 取り込み・更新のときに解析を積む（mitzmame worker が流す）

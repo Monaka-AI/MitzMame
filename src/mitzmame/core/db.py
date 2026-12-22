@@ -136,7 +136,29 @@ class Proposal(Base):
     evidence: Mapped[list[Any]] = mapped_column(default=list)
     valid: Mapped[bool] = mapped_column(Boolean, default=True)
     error: Mapped[str | None] = mapped_column(Text)
+    input_hash: Mapped[str | None] = mapped_column(String(64))  # 文・文脈・箇所・候補・プロンプトの版のハッシュ（根拠は入れない）
+    stale: Mapped[bool | None] = mapped_column(Boolean, default=False)  # 入力が変わって古くなった
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ReviewJob(Base):
+    """LLM の解析の待ち行列（docs/multi-llm-design.md 2.1）"""
+
+    __tablename__ = "review_job"
+    id: Mapped[uuid.UUID] = _id()
+    flag_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("flag.id"))
+    model: Mapped[str] = mapped_column(String(100))  # configs/models.toml の別名
+    trigger: Mapped[str] = mapped_column(String(20))  # import|update|on_demand
+    priority: Mapped[int] = mapped_column(Integer, default=0)  # 大きいほど先
+    status: Mapped[str] = mapped_column(String(20), default="queued")  # queued|running|done|failed|refused
+    input_hash: Mapped[str | None] = mapped_column(String(64))
+    proposal_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("proposal.id"))
+    requested_by: Mapped[str | None] = mapped_column(String(100))
+    error: Mapped[str | None] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Decision(Base):

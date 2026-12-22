@@ -7,6 +7,10 @@
     api_base = "http://gpu01:8000/v1"
     destination = "local"                          # local|external
     # api_key_env = "OPENAI_API_KEY"               # 外部のときなど
+    # auto = ["import", "update"]                  # 取り込み・更新のときに解析を積む（docs/multi-llm-design.md）
+    # daily_limit = 500                            # 1日の呼び出し数の上限（外部 API の費用の歯止め）
+
+待ち行列の既定は [queue] の節に書く（QueueConfig）。
 """
 
 from __future__ import annotations
@@ -27,7 +31,29 @@ class ModelSpec:
     destination: str = "local"
     api_base: str | None = None
     api_key_env: str | None = None
+    auto: list[str] = field(default_factory=list)  # 自動で積むきっかけ（import|update）
+    daily_limit: int | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class QueueConfig:
+    """待ち行列で流すときの既定（models.toml の [queue]）"""
+
+    prompt: str = "choose_v3"
+    rule_version: str | None = None
+    evidence: str = "embed"
+    max_rules: int = 3
+    max_decisions: int = 3
+    on_demand_priority: int = 10
+    stuck_minutes: int = 30          # running のままこの分数たった依頼は拾い直す
+    external_context: int = 1        # 外部の LLM に送る前後の文の数
+
+
+def load_queue_config(path: Path | str = "configs/models.toml") -> QueueConfig:
+    with open(path, "rb") as f:
+        raw = tomllib.load(f).get("queue", {})
+    return QueueConfig(**raw)
 
 
 def load_models(path: Path | str = "configs/models.toml") -> dict[str, ModelSpec]:
@@ -37,7 +63,8 @@ def load_models(path: Path | str = "configs/models.toml") -> dict[str, ModelSpec
     for alias, d in raw.get("models", {}).items():
         d = dict(d)
         out[alias] = ModelSpec(alias=alias, model=d.pop("model"), destination=d.pop("destination", "local"),
-                               api_base=d.pop("api_base", None), api_key_env=d.pop("api_key_env", None), extra=d)
+                               api_base=d.pop("api_base", None), api_key_env=d.pop("api_key_env", None),
+                               auto=list(d.pop("auto", [])), daily_limit=d.pop("daily_limit", None), extra=d)
     return out
 
 

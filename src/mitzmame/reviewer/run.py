@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import time
 import uuid
 from dataclasses import dataclass
@@ -93,6 +95,14 @@ class ReviewSettings:
     rule_chars: int = 1500           # 条文1つあたりの最大文字数（長い条は先頭だけ）
     max_rule_sections: int = 1       # 条の一覧（見出しだけ）を渡す節の最大数
     only_judged: bool = False        # 判定のある箇所だけ流す（採点できるものだけ）
+    external_context: int = 1        # 外部の LLM に送る前後の文の数（仕様書 6章：対象文＋前後1文）
+
+
+def input_hash(sent: m.Sentence, flag: m.Flag, prompt_version: str) -> str:
+    """提案の入力のハッシュ（文・前後の文脈・箇所・候補・プロンプトの版）。根拠は入れない"""
+    key = {"text": sent.text, "before": sent.context_before or [], "after": sent.context_after or [],
+           "start": flag.start, "end": flag.end, "candidates": flag.candidates, "prompt": prompt_version}
+    return hashlib.sha256(json.dumps(key, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def _words(cands: list[list[dict]]) -> list[str]:
@@ -305,27 +315,40 @@ class Reviewer:
             out.append({"id": it["id"], "title": it["title"], "text": text})
         return out
 
+    async def review_flag(self, run_id: uuid.UUID, flag: m.Flag, sent: m.Sentence, doc: m.Document,
+                          corpus: m.Corpus, test_docs: list[str] | None = None) -> m.Proposal:
+        """1つの疑義を流して、提案と LLM の呼び出しを記録する（待ち行列のワーカーも使う）"""
+        check_destination(self.llm.spec, doc.classification or corpus.classification)
+        ev = await self._gather_evidence(flag, sent, corpus, str(run_id), test_docs or [])
+        ev_view = [{"id": e["id"], "text": _evidence_text(e)} for e in ev]
+        cands = [format_suws([Suw(**x) for x in c]) for c in flag.candidates]
+        before, after = sent.context_before or [], sent.context_after or []
+        if self.llm.spec.destination != "local":  # 外部へは最小限の文脈だけ
+            k = self.s.external_context
+            before, after = (before[-k:] if k else []), after[:k]
+        msgs = self.prompt.messages(text=sent.text, start=flag.start, end=flag.end, candidates=cands,
+                                    context_before=before, context_after=after,
+                                    evidence=ev_view, rule_version=self.s.rule_version)
+        res = await self.llm.complete(msgs, output_schema(len(cands)))
+        out, err = validate_output(res.content, len(cands), {e["id"] for e in ev}) if res.error is None else (None, res.error)
+        with self.sf() as s:
+            s.add(m.LlmCall(run_id=run_id, flag_id=flag.id, model_alias=self.llm.spec.alias, model=self.llm.spec.model,
+                            destination=self.llm.spec.destination, request={"messages": msgs},
+                            response=res.raw or None, error=res.error, elapsed_ms=res.elapsed_ms))
+            p = m.Proposal(run_id=run_id, flag_id=flag.id, layer="llm", model=self.llm.spec.alias,
+                           prompt_version=self.prompt.version,
+                           choice=out.choice if out else None, abstain=out.abstain if out else False,
+                           confidence=out.confidence if out else None, reason=out.reason if out else None,
+                           evidence=out.evidence if out else [], valid=out is not None, error=err,
+                           input_hash=input_hash(sent, flag, self.prompt.version), stale=False)
+            s.add(p)
+            s.commit()
+            return p
+
     async def _one(self, run: m.AnalysisRun, row: tuple, test_docs: list[str], sem: asyncio.Semaphore) -> None:
         flag, sent, doc, corpus = row
         async with sem:
-            ev = await self._gather_evidence(flag, sent, corpus, str(run.id), test_docs)
-            ev_view = [{"id": e["id"], "text": _evidence_text(e)} for e in ev]
-            cands = [format_suws([Suw(**x) for x in c]) for c in flag.candidates]
-            msgs = self.prompt.messages(text=sent.text, start=flag.start, end=flag.end, candidates=cands,
-                                        context_before=sent.context_before or [], context_after=sent.context_after or [],
-                                        evidence=ev_view, rule_version=self.s.rule_version)
-            res = await self.llm.complete(msgs, output_schema(len(cands)))
-        out, err = validate_output(res.content, len(cands), {e["id"] for e in ev}) if res.error is None else (None, res.error)
-        with self.sf() as s:
-            s.add(m.LlmCall(run_id=run.id, flag_id=flag.id, model_alias=self.llm.spec.alias, model=self.llm.spec.model,
-                            destination=self.llm.spec.destination, request={"messages": msgs},
-                            response=res.raw or None, error=res.error, elapsed_ms=res.elapsed_ms))
-            s.add(m.Proposal(run_id=run.id, flag_id=flag.id, layer="llm", model=self.llm.spec.alias,
-                             prompt_version=self.prompt.version,
-                             choice=out.choice if out else None, abstain=out.abstain if out else False,
-                             confidence=out.confidence if out else None, reason=out.reason if out else None,
-                             evidence=out.evidence if out else [], valid=out is not None, error=err))
-            s.commit()
+            await self.review_flag(run.id, flag, sent, doc, corpus, test_docs)
 
     async def run(self, resume: uuid.UUID | None = None, progress=None) -> m.AnalysisRun:
         run = self._start_run(resume)

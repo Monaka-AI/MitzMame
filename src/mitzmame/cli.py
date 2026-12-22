@@ -8,6 +8,9 @@
     mitzmame review detect --corpus BCCWJ-core --name E1-detect
     mitzmame review run --dataset E0 --model reviewer-gemma4-31b
     mitzmame eval run <run_id>              # 基準（Claude）は import の実行 ID で採点
+    mitzmame queue add --model reviewer-qwen35-9b-mlx --dataset E0   # オンデマンドで解析を積む
+    mitzmame worker --once                                          # 待ち行列を流す
+    mitzmame proposals show --dataset E0                            # 疑義ごとの複数の推奨
     mitzmame runs
     mitzmame analyze "外に出ないで待つ" --nbest 3
 
@@ -40,14 +43,34 @@ app.add_typer(import_app, name="import")
 app.add_typer(ref_app, name="reference")
 app.add_typer(review_app, name="review")
 app.add_typer(eval_app, name="eval")
+queue_app = typer.Typer(help="LLM の解析の待ち行列（自動・オンデマンド）", no_args_is_help=True)
+proposals_app = typer.Typer(help="疑義ごとの複数の LLM の推奨", no_args_is_help=True)
+app.add_typer(queue_app, name="queue")
+app.add_typer(proposals_app, name="proposals")
 
 DbOpt = typer.Option(None, "--db", help="作業用DB の URL（既定：MITZMAME_DB）")
+ModelsOpt = typer.Option(Path("configs/models.toml"), "--models-file", help="モデルの設定")
+AutoOpt = typer.Option(True, help="できた疑義を、自動で流すモデル（models.toml の auto）の待ち行列に積む")
 
 
 def _sf(db: str | None):
     engine = m.make_engine(db)
     m.init_db(engine)
     return m.session_factory(engine)
+
+
+def _auto_enqueue(s, run_id: uuid.UUID, trigger: str, models_file: Path) -> None:
+    """取り込み・抽出でできた疑義を、自動で流すモデルの待ち行列に積む"""
+    from .reviewer.llm import load_models, load_queue_config
+    from .reviewer.queue import auto_models, enqueue
+    if not models_file.exists():
+        return
+    models = auto_models(load_models(models_file), trigger)
+    if not models:
+        return
+    ids = list(s.scalars(select(m.Flag.id).where(m.Flag.run_id == run_id)))
+    r = enqueue(s, ids, models, trigger, load_queue_config(models_file).prompt)
+    typer.echo(f"待ち行列：{', '.join(x.alias for x in models)} に {r.added} 件（送れない区分で積まなかった {r.refused}）")
 
 
 @db_app.command("init")
@@ -77,12 +100,15 @@ def db_dump(out: Path = typer.Option(..., help="SQL ダンプの出力先（.sql
 
 
 @import_app.command("replay")
-def import_replay(path: Path, dataset: str = typer.Option(..., help="データセット名（例 E0）"), db: Optional[str] = DbOpt) -> None:
+def import_replay(path: Path, dataset: str = typer.Option(..., help="データセット名（例 E0）"), auto: bool = AutoOpt,
+                  models_file: Path = ModelsOpt, db: Optional[str] = DbOpt) -> None:
     """評価の実績（Claude 基準セット）を取り込む"""
     from .reviewer.dataset import import_replay as do
     with _sf(db)() as s:
         run, n = do(s, path, dataset)
-    typer.echo(f"{n} 件を取り込みました（データセット {dataset}、実行 {run.id}）")
+        typer.echo(f"{n} 件を取り込みました（データセット {dataset}、実行 {run.id}）")
+        if auto and n:
+            _auto_enqueue(s, run.id, "import", models_file)
 
 
 @import_app.command("trial-xlsx")
@@ -90,7 +116,8 @@ def import_trial_xlsx(path: Path, dataset: str = typer.Option(..., help="デー�
                       out: Optional[Path] = typer.Option(None, help="JSON Lines の出力先（既定：data/datasets/<データセット名>.jsonl）"),
                       classification: str = typer.Option("internal", help="public（外部の LLM に送ってよい）|internal|restricted"),
                       core: Optional[bool] = typer.Option(None, help="コアか（省略時はファイル名から）"),
-                      load: bool = typer.Option(True, help="作業用DB にも取り込む"), db: Optional[str] = DbOpt) -> None:
+                      load: bool = typer.Option(True, help="作業用DB にも取り込む"), auto: bool = AutoOpt,
+                      models_file: Path = ModelsOpt, db: Optional[str] = DbOpt) -> None:
     """試行の判定用 Excel（食い違い一覧）を、評価検討のデータセットにする"""
     from collections import Counter
 
@@ -110,6 +137,8 @@ def import_trial_xlsx(path: Path, dataset: str = typer.Option(..., help="デー�
         with _sf(db)() as s:
             run, n = import_replay(s, out, dataset)
             typer.echo(f"作業用DB に {n} 箇所（実行 {run.id}）")
+            if auto and n:
+                _auto_enqueue(s, run.id, "import", models_file)
 
 
 @import_app.command("sentences")
@@ -214,7 +243,8 @@ def review_detect(
     max_candidates: int = typer.Option(6),
     include_mismatch: bool = typer.Option(False, help="gold との違いも疑義にする（抽出の評価では使わない）"),
     no_guidelines: bool = typer.Option(False, help="判定の目安の語による疑義を出さない"),
-    config: Path = typer.Option(Path("configs/mitzmame.toml")), db: Optional[str] = DbOpt,
+    config: Path = typer.Option(Path("configs/mitzmame.toml")), auto: bool = AutoOpt,
+    models_file: Path = ModelsOpt, db: Optional[str] = DbOpt,
 ) -> None:
     """Monaka MCP で文を解析し、疑義を抽出して候補をつける（MCP 設計書 6.2・6.3）"""
     from .analyzer.client import DbCache, MonakaAnalyzer
@@ -232,6 +262,9 @@ def review_detect(
     run, stats = asyncio.run(go())
     typer.echo(f"\n実行 {run.id}")
     typer.echo(json.dumps(stats.as_dict(), ensure_ascii=False, indent=1))
+    if auto:
+        with sf() as s:
+            _auto_enqueue(s, run.id, "import", models_file)
 
 
 @review_app.command("show")
@@ -346,6 +379,8 @@ def analyze(text: str, nbest: int = typer.Option(0, help="N-best の件数（0 �
 
     asyncio.run(go())
 
+
+from . import cli_queue  # noqa: E402,F401  queue・worker・proposals のコマンドを登録する
 
 if __name__ == "__main__":
     app()
