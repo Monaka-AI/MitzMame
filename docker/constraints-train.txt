@@ -1,0 +1,8 @@
+# 学習のイメージの版（torch は元のイメージのもの）。この組み合わせで、極小のモデルの学習が最後まで流れることを確かめた
+transformers==5.25.1
+peft==0.22.0
+trl==1.20.0
+bitsandbytes==0.51.0
+datasets==5.2.0
+accelerate==1.16.0
+huggingface_hub==2.8.0

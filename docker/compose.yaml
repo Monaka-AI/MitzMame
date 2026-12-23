@@ -1,0 +1,93 @@
+# GPU 機で評価と学習を流す一式。ふつうは docker/gpu.sh から使う（変数は docker/gpu.env）
+name: mitzmame-gpu
+
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all          # 使う GPU は CUDA_VISIBLE_DEVICES で絞る
+            capabilities: [gpu]
+
+services:
+  vllm:
+    <<: *gpu
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.35.0}
+    entrypoint: ["vllm", "serve"]
+    command: >-
+      /models/${SERVE_MODEL:-unset} --served-model-name big --host 0.0.0.0 --port 8000 ${SERVE_ARGS:-}
+    environment:
+      CUDA_VISIBLE_DEVICES: ${SERVE_GPUS:-0}
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      HF_HUB_OFFLINE: "1"
+      VLLM_NO_USAGE_STATS: "1"
+      DO_NOT_TRACK: "1"
+    volumes:
+      - ${MODELS_DIR:-/models}:/models:ro
+      - ../data/train/runs:/adapters:ro
+    shm_size: 16gb
+    networks: [closed]          # ポートは公開しない。app からだけ使う
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      start_period: 1800s       # 大きなモデルは読み込みに時間がかかる
+
+  app:
+    image: mitzmame-app:${MITZMAME_TAG:-latest}
+    build: {context: .., dockerfile: docker/Dockerfile, target: app}
+    profiles: [tools]
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    environment:
+      HOME: /tmp
+      USER: mitzmame
+      MITZMAME_DB: ${MITZMAME_DB:-sqlite:////work/data/runs/gpu/eval.sqlite}
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"   # 起動のときに外へ取りに行かない
+    volumes:
+      - ../data:/work/data
+      - ../configs:/work/configs:ro
+    networks: [closed]
+
+  train:
+    <<: *gpu
+    image: mitzmame-train:${MITZMAME_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: train
+      args:
+        TRAIN_BASE: ${TRAIN_BASE:-pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime}
+    profiles: [tools]
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    environment:
+      HOME: /tmp
+      USER: mitzmame
+      CUDA_VISIBLE_DEVICES: ${TRAIN_GPUS:-0}
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      HF_HUB_OFFLINE: "1"
+    volumes:
+      - ../data:/work/data
+      - ../configs:/work/configs:ro
+      - ${MODELS_DIR:-/models}:/models:ro
+    shm_size: 8gb
+    networks: [closed]
+
+  # モデルの取得だけは外に出る。その代わり data/ はマウントしない
+  fetch:
+    image: mitzmame-app:${MITZMAME_TAG:-latest}
+    profiles: [tools]
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    environment:
+      HOME: /tmp
+      HF_TOKEN: ${HF_TOKEN:-}
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    volumes:
+      - ${MODELS_DIR:-/models}:/models
+    networks: [outside]
+
+networks:
+  closed:
+    internal: true              # コーパスの本文を扱うコンテナは、外のネットワークに出られない
+  outside: {}

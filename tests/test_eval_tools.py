@@ -106,3 +106,37 @@ async def test_bundle_and_merge(tmp_path):
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+def test_last_run_ok(tmp_path):
+    """docker/gpu.sh smoke：最後の review の提案がすべて有効なときだけ通す"""
+    from mitzmame.core import db as m
+    from mitzmame.evaluation.last_run import last_run_ok
+    from mitzmame.reviewer.dataset import import_replay
+    url = f"sqlite:///{tmp_path / 'x.sqlite'}"
+    e = m.make_engine(url)
+    m.init_db(e)
+    sf = m.session_factory(e)
+    out = []
+    assert not last_run_ok(url, out.append)          # 実行がない
+    with sf() as s:
+        import_replay(s, Path(__file__).parent / "data" / "replay_sample.jsonl", "E0")
+        fid = s.query(m.Flag).first().id
+        run = m.AnalysisRun(kind="review", name="E0")
+        s.add(run)
+        s.flush()
+        s.add(m.Proposal(run_id=run.id, flag_id=fid, model="x", choice=1, valid=True))
+        s.commit()
+        assert last_run_ok(url, out.append)
+        s.add(m.Proposal(run_id=run.id, flag_id=fid, model="x", choice=None, valid=False, error="JSON として読めません"))
+        s.commit()
+    assert not last_run_ok(url, out.append)
+    assert any("JSON として読めません" in x for x in out)
+
+
+def test_docker_aliases_are_local():
+    """GPU 機の Docker の別名は、どれも同じ機械の vLLM につなぐ（外部の接続先を混ぜない）"""
+    from mitzmame.reviewer.llm import load_models
+    specs = load_models(Path(__file__).parent.parent / "configs" / "models.docker.toml")
+    assert {"big-think", "big-nothink", "train-base", "train-lora"} <= set(specs)
+    assert all(x.destination == "local" and x.api_base == "http://vllm:8000/v1" for x in specs.values())

@@ -1,0 +1,13 @@
+# イメージに入れるものだけを挙げる。data/（コーパスの本文）・docs/・mock/・investment/ などは決して入れない
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!src
+!tests
+!configs
+!docker/constraints*.txt
+**/__pycache__
+**/*.egg-info
+**/.DS_Store
+**/*.sqlite

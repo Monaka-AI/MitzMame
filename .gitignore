@@ -232,3 +232,5 @@ __marimo__/
 *.sqlite3
 runs/
 .venv-mlx/
+# GPU 機ごとの設定（docker/gpu.env.example を写して作る）
+/docker/gpu.env

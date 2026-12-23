@@ -129,3 +129,12 @@ def test_prompt_completion():
     assert len(pc["prompt"]) == 2 and pc["completion"][0]["content"] == "a"
     with pytest.raises(ValueError):
         to_prompt_completion({"messages": row["messages"][:2]})
+
+
+def test_warmup_steps():
+    """transformers 5 で warmup_ratio がなくなったので、回数に直して渡す"""
+    from mitzmame.training.config import TrainParams
+    from mitzmame.training.hf_qlora import warmup_steps
+    assert warmup_steps(50, TrainParams(epochs=3, batch_size=2, grad_accum=8, warmup_ratio=0.05)) == 1   # 4回×3
+    assert warmup_steps(1000, TrainParams(epochs=2, batch_size=2, grad_accum=5, warmup_ratio=0.1)) == 20
+    assert warmup_steps(50, TrainParams(warmup_ratio=0)) == 0

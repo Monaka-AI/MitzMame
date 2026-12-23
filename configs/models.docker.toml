@@ -1,0 +1,34 @@
+# GPU 機の Docker（docker/compose.yaml）で使う別名。どれも同じ vLLM（サービス名 vllm）につなぐ
+
+# 考える（thinking）。温度はモデルカードの推奨に合わせる
+[models.big-think]
+model = "hosted_vllm/big"
+api_base = "http://vllm:8000/v1"
+destination = "local"
+max_tokens = 16384        # 考える分も出力の上限に数える
+temperature = 0.6
+timeout = 1800
+extra_body = { chat_template_kwargs = { enable_thinking = true } }
+# GPT-OSS 系は、extra_body の代わりに reasoning_effort = "high"（考えない側は "low"）
+
+# 考えない（Swallow8B・Qwen3.5-9B の評価と同じく温度 0）
+[models.big-nothink]
+model = "hosted_vllm/big"
+api_base = "http://vllm:8000/v1"
+destination = "local"
+max_tokens = 2048
+timeout = 600
+extra_body = { chat_template_kwargs = { enable_thinking = false } }
+
+# 学習の比較：ベースモデルそのままと、学習した LoRA（docker/gpu.sh train-eval が起動する）
+[models.train-base]
+model = "hosted_vllm/big"
+api_base = "http://vllm:8000/v1"
+destination = "local"
+timeout = 600
+
+[models.train-lora]
+model = "hosted_vllm/lora"
+api_base = "http://vllm:8000/v1"
+destination = "local"
+timeout = 600

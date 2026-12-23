@@ -175,3 +175,8 @@ def serve_hint(cfg: TrainConfig, port: int = 8200) -> str:
         extra = ""
     return (f"# 推論サーバー\n{cmd}\n\n# configs/models.toml に足す\n[models.reviewer-{name}]\n"
             f'model = "{model}"\napi_base = "http://127.0.0.1:{port}/v1"\n{extra}destination = "local"\n')
+
+
+if __name__ == "__main__":  # docker/gpu.sh train-eval が、設定から場所と LoRA の大きさを読む
+    _c = TrainConfig.load(sys.argv[1])
+    print(f"{_c.base_model}|{_c.output_dir}|{_c.lora.r}")

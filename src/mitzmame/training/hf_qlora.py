@@ -12,11 +12,12 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
+import math
 import sys
 import time
 from pathlib import Path
 
-from .config import TrainConfig, check_data
+from .config import TrainConfig, TrainParams, check_data
 
 
 def to_prompt_completion(row: dict) -> dict:
@@ -25,6 +26,12 @@ def to_prompt_completion(row: dict) -> dict:
     if not msgs or msgs[-1]["role"] != "assistant":
         raise ValueError("学習データの最後の発話が assistant ではありません")
     return {"prompt": msgs[:-1], "completion": msgs[-1:]}
+
+
+def warmup_steps(n_train: int, t: TrainParams) -> int:
+    """warmup_ratio を回数に直す（transformers 5 で warmup_ratio がなくなったので、どの版でも効く回数で渡す）"""
+    per_epoch = math.ceil(math.ceil(n_train / t.batch_size) / t.grad_accum)
+    return math.ceil(per_epoch * t.epochs * t.warmup_ratio)
 
 
 def load_rows(path: Path) -> list[dict]:
@@ -78,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         SFTConfig, output_dir=str(cfg.output_dir / "checkpoints"), num_train_epochs=t.epochs,
         learning_rate=t.learning_rate, per_device_train_batch_size=t.batch_size,
         per_device_eval_batch_size=t.batch_size, gradient_accumulation_steps=t.grad_accum,
-        warmup_ratio=t.warmup_ratio, lr_scheduler_type="cosine", seed=t.seed, bf16=q.compute_dtype == "bfloat16",
+        warmup_steps=warmup_steps(len(train_ds), t), lr_scheduler_type="cosine", seed=t.seed, bf16=q.compute_dtype == "bfloat16",
         fp16=q.compute_dtype == "float16", gradient_checkpointing=t.gradient_checkpointing,
         max_length=t.max_seq_len, max_seq_length=t.max_seq_len, completion_only_loss=t.completion_only,
         eval_strategy="steps", evaluation_strategy="steps", eval_steps=t.eval_steps, save_steps=t.save_steps,

@@ -1,0 +1,140 @@
+# GPU 機（NVIDIA Docker）での評価と学習
+
+大きなモデルの評価（考える／考えない）と QLoRA の学習を、`docker/gpu.sh` のコマンドで流します。GPU 機に Python や CUDA のライブラリを入れる必要はありません。
+
+| イメージ | 中身 | GPU |
+|---|---|---|
+| `vllm/vllm-openai:v0.35.0`（公式のまま） | モデルを動かす | 使う |
+| `mitzmame-app` | 評価を流す・表を作る（`mitzmame` のコマンド一式） | 使わない |
+| `mitzmame-train` | QLoRA の学習（PyTorch＋transformers＋PEFT＋TRL＋bitsandbytes） | 使う |
+
+## データの扱い
+
+- **イメージにコーパスの本文とモデルは入りません。** 入れるものを `.dockerignore` で限っていて、データは実行のときにマウントします。
+- 本文を扱うコンテナ（vllm・app・train）は、**外のネットワークに出られません**（`internal` のネットワーク。ポートも公開しない）。外に出るのはモデルを取得する `fetch` だけで、`fetch` には `data/` をマウントしません。
+- 束と学習データを GPU 機に置く前に、データの持ち主の許可と、組織の管理する機械であることを確かめます。送るのは SSH（scp）だけ、終わったら `docker/gpu.sh clean` で消します。
+
+## 要るもの
+
+- NVIDIA ドライバ、Docker、Docker Compose v2、NVIDIA Container Toolkit（`docker run --gpus all` が使えること）
+- ディスク：イメージの取得で約 15GB（圧縮時。展開すると数倍）と、モデルの分（30B 級の BF16 で約 60GB）
+- x86_64 の Linux
+
+## 準備
+
+```bash
+git clone -b feature/mcp-reviewer https://github.com/Monaka-AI/MitzMame.git
+```
+
+```bash
+cd MitzMame && cp docker/gpu.env.example docker/gpu.env
+```
+
+`docker/gpu.env` を直します。モデルは、取得する前に依頼者と決めます。
+
+| 項目 | 書くこと |
+|---|---|
+| `MODELS_DIR` | モデルを置くフォルダ（自分が書き込めること） |
+| `MODEL_ID` | Hugging Face の名前 |
+| `SERVE_GPUS` | 使う GPU の番号。2枚なら `0,1` にして、`SERVE_ARGS` に `--tensor-parallel-size 2` を足す |
+| `SERVE_ARGS` の `--reasoning-parser` | モデルに合うもの（モデルカードと vLLM の説明で確かめる） |
+
+考える出力の切り替え方と温度は、`configs/models.docker.toml` の `big-think`・`big-nothink` に書きます。
+
+```bash
+docker/gpu.sh check
+```
+
+「ドライバの CUDA」が 13.2 より古いときは、`gpu.env` の `VLLM_IMAGE` と `TRAIN_BASE` の行の `#` を外してから、イメージを作ります。
+
+```bash
+docker/gpu.sh build
+```
+
+もう一度 `docker/gpu.sh check` を流し、「コンテナから見える GPU」が出れば準備できています。
+
+### GPU 機が外に出られないとき
+
+外に出られる x86_64 の Linux 機で `build` と `fetch` を済ませ、まとめて運びます。
+
+```bash
+docker/gpu.sh save mitzmame-images.tar.gz
+```
+
+```bash
+docker/gpu.sh load mitzmame-images.tar.gz
+```
+
+モデルは、`MODELS_DIR` のフォルダをそのまま写します。
+
+## 評価
+
+束（`.sqlite` と `.json` の2つ）を `data/bundles/` に置き、モデルを取得して流します。
+
+```bash
+docker/gpu.sh fetch
+```
+
+```bash
+docker/gpu.sh all
+```
+
+`all` は、vLLM の起動 → 3件の試し → 80 箇所（考えない・考える）→ 表の作成を続けて行います。試しで無効な提案が出たら、本番を流さずに止まります。時間がかかるので、`tmux` などの中で流します。
+
+1つずつ流すときは `up`・`smoke`・`eval think`・`eval nothink`・`compare`。途中で止まった評価は、表示された実行 ID で続きから流せます。
+
+```bash
+docker/gpu.sh eval think --resume <実行 ID>
+```
+
+結果は `data/runs/gpu/` にできます。
+
+| ファイル | 中身 |
+|---|---|
+| `compare.md` | 比べる表 |
+| `eval.sqlite` | 提案と LLM の応答の記録。持ち帰って `mitzmame eval merge-runs` で取り込む（束は元のまま残る） |
+| `environment.txt` | GPU・ドライバ・イメージ・モデルの版・vLLM の引数 |
+
+評価するモデルを替えるときは、`gpu.env` を直して `fetch` と `all` を流します。結果は同じ `eval.sqlite` に足されます。別名（`big-think` など）は同じなので、どの実行がどのモデルかは `environment.txt` の時刻で見分けます。混ぜたくないときは、先に `data/runs/gpu/` を別の名前に移します。
+
+## 学習（QLoRA）
+
+学習データ（`mitzmame train export` で作ったフォルダ）を `data/train/` に、評価に使う束を `data/bundles/` に置きます。設定は `configs/train/qlora-docker.toml`（ベースモデルは依頼者と決める）。
+
+```bash
+docker/gpu.sh fetch llm-jp/llm-jp-4.1-8b-instruct
+```
+
+評価の vLLM が動いていると GPU のメモリが足りなくなるので、先に止めます。
+
+```bash
+docker/gpu.sh down
+```
+
+```bash
+docker/gpu.sh train --dry-run
+```
+
+```bash
+docker/gpu.sh train
+```
+
+学習の前と後を、test の文書だけで比べます（vLLM の起動から表の作成まで）。
+
+```bash
+docker/gpu.sh train-eval
+```
+
+学習した LoRA は、学習データと同じ区分で扱います。
+
+## うまくいかないとき
+
+| 症状 | 対処 |
+|---|---|
+| `check` で「コンテナから GPU が見えません」 | NVIDIA Container Toolkit を入れて Docker を再起動する。ドライバが古ければ `gpu.env` のイメージを替えて `build` し直す |
+| vLLM がメモリ不足で起動しない | `--max-model-len` を下げる、4bit のモデルにする、GPU を2枚にする。ほかの人が使っていないか `nvidia-smi` で見る |
+| `smoke` が「JSON として読めません」で止まる | `--reasoning-parser` がモデルに合っていない。だめなら `configs/models.docker.toml` に `structured_output = false` を足す |
+| `smoke` が「出力の上限（max_tokens）に達し」で止まる | `max_tokens` と `--max-model-len` を増やす |
+| 束の sha256 が manifest と違う | 送る途中で壊れたか、束を作ったあとで使った。`mitzmame eval bundle --force` で作り直して送る |
+
+`configs/` を直しただけなら `build` は要りません。`src/` を直したときは `build` し直します。
