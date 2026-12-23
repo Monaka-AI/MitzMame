@@ -43,7 +43,7 @@ HOST_GID=$(id -g)
 : "${DATASET:=trial202611-core}" "${RULE_VERSION:=第4版}" "${CONCURRENCY:=4}"
 : "${BUNDLE:=data/bundles/$DATASET-eval.sqlite}"
 : "${MODEL_ALIAS:=big}"
-: "${CUDA_COMPAT_DIR:=}" "${SECCOMP_PROFILE:=}"
+: "${CUDA_COMPAT_DIR:=}"
 : "${TRAIN_CONFIG:=configs/train/qlora-docker.toml}" "${TRAIN_SERVE_ARGS:=}" "${TRAIN_GPUS:=0}"
 : "${VLLM_IMAGE:=vllm/vllm-openai:v0.35.0}" "${MITZMAME_TAG:=latest}"
 [ -n "${MODEL_NAME:-}" ] || MODEL_NAME=${MODEL_ID##*/}
@@ -72,7 +72,6 @@ gpu_service() { # gpu_service <サービス> <変数名> <番号,番号…>
               device_ids: [$list]
               capabilities: [gpu]
 YAML
-  seccomp_opt
   [ -z "$CUDA_COMPAT_DIR" ] || cat <<YAML
     environment:
       NVIDIA_DISABLE_REQUIRE: "true"
@@ -82,32 +81,19 @@ YAML
 YAML
 }
 
-seccomp_opt() {
-  [ -z "$SECCOMP_PROFILE" ] || printf '    security_opt:\n      - "seccomp=%s"\n' "$SECCOMP_PROFILE"
-}
-
-# 古いドライバや OS のための設定（gpu.env の CUDA_COMPAT_DIR・SECCOMP_PROFILE）を確かめる
-host_opts() {
-  if [ -n "$CUDA_COMPAT_DIR" ]; then
-    case $CUDA_COMPAT_DIR in /*) ;; *) die "CUDA_COMPAT_DIR は / から始まる場所で書いてください（今は $CUDA_COMPAT_DIR）" ;; esac
-    [ -e "$CUDA_COMPAT_DIR/libcuda.so.1" ] || die "$CUDA_COMPAT_DIR に libcuda.so.1 がありません（docker/README.md の「ドライバが古いとき」）"
-  fi
-  if [ -n "$SECCOMP_PROFILE" ]; then
-    case $SECCOMP_PROFILE in /*) ;; *) SECCOMP_PROFILE=$PWD/$SECCOMP_PROFILE ;; esac
-    [ -f "$SECCOMP_PROFILE" ] || die "SECCOMP_PROFILE のファイルがありません：$SECCOMP_PROFILE"
-  fi
+# 古いドライバのための設定（gpu.env の CUDA_COMPAT_DIR）を確かめる
+check_compat() {
+  [ -n "$CUDA_COMPAT_DIR" ] || return 0
+  case $CUDA_COMPAT_DIR in /*) ;; *) die "CUDA_COMPAT_DIR は / から始まる場所で書いてください（今は $CUDA_COMPAT_DIR）" ;; esac
+  [ -e "$CUDA_COMPAT_DIR/libcuda.so.1" ] || die "$CUDA_COMPAT_DIR に libcuda.so.1 がありません（docker/README.md の「ドライバが古いとき」）"
 }
 
 dc() {
-  host_opts
+  check_compat
   {
     echo "services:"
     gpu_service vllm SERVE_GPUS "$SERVE_GPUS"
     gpu_service train TRAIN_GPUS "$TRAIN_GPUS"
-    if [ -n "$SECCOMP_PROFILE" ]; then
-      echo "  app:"; seccomp_opt
-      echo "  fetch:"; seccomp_opt
-    fi
   } > "$GPU_FILE"
   docker compose -f docker/compose.yaml -f "$GPU_FILE" "$@"
 }
@@ -149,7 +135,7 @@ record_env() {
     echo "model: $SERVE_MODEL（別名 $MODEL_ALIAS）"
     echo "取得したコミット: $(head -1 "$MODELS_DIR/$SERVE_MODEL/.cache/huggingface/download/config.json.metadata" 2>/dev/null || echo 不明)"
     echo "SERVE_GPUS=$SERVE_GPUS SERVE_ARGS=$SERVE_ARGS"
-    echo "CUDA_COMPAT_DIR=$CUDA_COMPAT_DIR SECCOMP_PROFILE=$SECCOMP_PROFILE"
+    echo "CUDA_COMPAT_DIR=$CUDA_COMPAT_DIR"
     docker image inspect -f '{{.RepoTags}} {{.Id}}' "$VLLM_IMAGE" "mitzmame-app:$MITZMAME_TAG" 2>/dev/null || true
     nvidia-smi --query-gpu=index,name,memory.total,driver_version --format=csv 2>/dev/null || true
     nvidia-smi topo -m 2>/dev/null || true

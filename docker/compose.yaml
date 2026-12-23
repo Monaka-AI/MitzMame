@@ -1,10 +1,15 @@
 # GPU 機で評価と学習を流す一式。docker/gpu.sh から使う（変数は docker/gpu.env）
 # vllm と train に渡す GPU は、gpu.sh が SERVE_GPUS・TRAIN_GPUS から device_ids を作って重ねる。
 # このファイルだけで起動しないこと（GPU の割り当てが入らない）
+#
+# runtime: runc ＝ 既定のランタイムが nvidia の機械でも、それを通さない。GPU は device_ids の指定だけで渡る。
+# 古い nvidia のランタイムは Docker の seccomp の設定を書き換えて壊し、コンテナの中でスレッドを作れなくする
+# （clone3 が ENOSYS ではなく EPERM になる）。指定していない GPU が渡るのも防ぐ
 name: mitzmame-gpu
 
 services:
   vllm:
+    runtime: runc
     image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.35.0}
     entrypoint: ["vllm", "serve"]
     command: >-
@@ -27,6 +32,7 @@ services:
       start_period: 1800s       # 大きなモデルは読み込みに時間がかかる
 
   app:
+    runtime: runc
     image: mitzmame-app:${MITZMAME_TAG:-latest}
     build: {context: .., dockerfile: docker/Dockerfile, target: app}
     profiles: [tools]
@@ -42,6 +48,7 @@ services:
     networks: [closed]
 
   train:
+    runtime: runc
     image: mitzmame-train:${MITZMAME_TAG:-latest}
     build:
       context: ..
@@ -65,6 +72,7 @@ services:
 
   # モデルの取得だけは外に出る。その代わり data/ はマウントしない
   fetch:
+    runtime: runc
     image: mitzmame-app:${MITZMAME_TAG:-latest}
     profiles: [tools]
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
