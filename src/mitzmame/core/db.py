@@ -141,6 +141,51 @@ class Proposal(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class AppUser(Base):
+    """ログインするユーザー（アーキテクチャ検討 4章。操作は mitzmame/auth.py）"""
+
+    __tablename__ = "app_user"
+    id: Mapped[uuid.UUID] = _id()
+    login_id: Mapped[str] = mapped_column(String(50), unique=True)
+    display_name: Mapped[str] = mapped_column(String(100))
+    password_hash: Mapped[str] = mapped_column(String(300))  # Argon2id
+    roles: Mapped[list[Any]] = mapped_column(default=list)   # annotator|reviewer|lexicographer|admin
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
+    failed_count: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class UserSession(Base):
+    __tablename__ = "user_session"
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)  # Cookie のトークンの SHA-256
+    csrf_token: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CorpusMember(Base):
+    """コーパスの担当者。1人でも決めたコーパスは、担当者と管理者だけに見える"""
+
+    __tablename__ = "corpus_member"
+    corpus_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("corpus.id"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id"), primary_key=True)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id"))
+    action: Mapped[str] = mapped_column(String(50))
+    detail: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    ip: Mapped[str | None] = mapped_column(String(64))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class ReviewJob(Base):
     """LLM の解析の待ち行列（docs/multi-llm-design.md 2.1）"""
 
@@ -168,7 +213,8 @@ class Decision(Base):
     id: Mapped[uuid.UUID] = _id()
     flag_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("flag.id"))
     proposal_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("proposal.id"))
-    user: Mapped[str | None] = mapped_column(String(100))
+    user: Mapped[str | None] = mapped_column(String(100))    # ログイン ID。取り込んだ判定は "import" など
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id"))
     current_status: Mapped[str | None] = mapped_column(String(20))   # correct|incorrect|rule_diff|allowed|unsure
     proposal_status: Mapped[str | None] = mapped_column(String(20))  # correct|incorrect|allowed|unsure|na
     correct_analysis: Mapped[list[Any] | None] = mapped_column()

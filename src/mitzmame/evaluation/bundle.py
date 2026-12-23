@@ -65,6 +65,10 @@ def make_bundle(src: Path, out: Path, dataset: str, force: bool = False) -> dict
             drop = [r for r in s.scalars(select(m.AnalysisRun.id).where(m.AnalysisRun.kind.notin_(KEEP_KINDS)))]
             drop_props = select(m.Proposal.id).where(m.Proposal.run_id.in_(drop))
             s.execute(update(m.Decision).where(m.Decision.proposal_id.in_(drop_props)).values(proposal_id=None))
+            # ユーザーの表（パスワードのハッシュ・セッション・監査ログ）は、決して束に入れない
+            s.execute(update(m.Decision).values(user_id=None))
+            for t in (m.AuditLog, m.UserSession, m.CorpusMember, m.AppUser):
+                s.execute(delete(t))
             s.execute(delete(m.ReviewJob))
             s.execute(delete(m.LlmCall).where((m.LlmCall.run_id.in_(drop)) | (m.LlmCall.run_id.is_(None))))
             s.execute(delete(m.McpCall))

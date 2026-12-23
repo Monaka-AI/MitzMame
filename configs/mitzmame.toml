@@ -9,3 +9,10 @@ args = ["--preload"]
 dic = "gendai"
 model = "bccwj_core_bigbird"   # 記録用。Monaka 側の MONAKA_MCP_MODEL と合わせる
 supplement = true              # Monaka に analyze が入るまで、短単位の全項目と N-best を fugashi で補う
+
+[auth]
+mode = "password"        # single_user にすると、127.0.0.1 からだけ、ログインなしで1人で使える
+idle_hours = 8           # 操作がなければ失効する時間
+max_failures = 5         # 続けて失敗したらロックする回数
+lock_minutes = 15
+# secure_cookie = true   # TLS のリバースプロキシの後ろで動かすとき（127.0.0.1 で待ち受けていても Secure を付ける）

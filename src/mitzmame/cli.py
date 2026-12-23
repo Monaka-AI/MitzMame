@@ -414,6 +414,7 @@ def analyze(text: str, nbest: int = typer.Option(0, help="N-best の件数（0 �
 from . import cli_queue  # noqa: E402,F401  queue・worker・proposals のコマンドを登録する
 from . import cli_train  # noqa: E402,F401  train のコマンドを登録する
 from . import cli_api  # noqa: E402,F401  serve のコマンドを登録する
+from . import cli_user  # noqa: E402,F401  user のコマンドを登録する
 
 if __name__ == "__main__":
     app()
