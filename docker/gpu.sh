@@ -156,8 +156,13 @@ up() {
   record_env
   say "vLLM を起動します（$SERVE_MODEL、GPU $SERVE_GPUS）。大きなモデルは10分以上かかることがあります"
   if ! dc up -d --wait vllm; then
-    dc logs --tail 40 vllm >&2
-    die "vLLM が起動しませんでした（上の記録と docker/README.md の「うまくいかないとき」を見てください）"
+    # 原因は、最後に出るまとめのエラーより前にあることが多い。全部をファイルに残し、エラーの本文だけを抜き出す
+    local log=$OUT/vllm-error.log
+    dc logs --no-color vllm > "$log" 2>&1 || true
+    tail -n 15 "$log" >&2
+    say "エラーの本文（全部の記録：$log）" >&2
+    grep -E '([A-Za-z]+(Error|Exception)|out of memory)' "$log" | grep -vE 'Traceback|raise |File "' | cut -c1-600 | awk '!seen[$0]++' | tail -n 8 >&2 || true
+    die "vLLM が起動しませんでした（上のエラーと docker/README.md の「うまくいかないとき」を見てください）"
   fi
 }
 
