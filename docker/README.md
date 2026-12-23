@@ -59,6 +59,26 @@ docker/gpu.sh build
 
 コンテナには、指定した番号の GPU だけを渡します（Docker の `device_ids`）。ほかの GPU はコンテナから見えません。コンテナの中では 0 から番号が振り直されるので、vLLM の記録に出る番号は `nvidia-smi` の番号と違うことがあります。割り当ては `gpu.sh` が作るので、`docker compose` を直接使わず、`gpu.sh` から起動してください。
 
+### ドライバが古いとき
+
+一番よいのは、ドライバの更新です（580 系以上）。更新できないときだけ、次の方法を使います。**NVIDIA も vLLM も想定していない組み合わせ**で、動くかは GPU とドライバによります。ドライバ 470.74（CUDA 11.4）と RTX A6000 で、GPU の計算が通ることまで確かめました。
+
+1. `gpu.env` の `VLLM_IMAGE` と `TRAIN_BASE` の行の `#` を外します。
+2. NVIDIA の CUDA 12.8 のイメージから、互換ライブラリを取り出します（場所は読み替えます）。
+
+```bash
+mkdir -p /data/cuda-compat-12.8
+```
+
+```bash
+docker run --rm --network none --entrypoint tar nvidia/cuda:12.8.1-base-ubuntu22.04 -C /usr/local/cuda/compat -ch . | tar -x -C /data/cuda-compat-12.8
+```
+
+3. `gpu.env` に `CUDA_COMPAT_DIR=/data/cuda-compat-12.8` を書きます。vLLM と学習のコンテナが、このライブラリを使います。
+4. `check` で `CPU dispatcher tracer already initlized` や `pthread_create failed` が出るときは、`SECCOMP_PROFILE=docker/seccomp-enosys.json` も書きます。
+
+`seccomp-enosys.json` は、Docker 28.1.1 の既定の制限（moby の `profiles/seccomp/default.json`、Apache-2.0）と同じものを禁じます。違いは、禁じた呼び出しに「許可がない」ではなく「その機能はない」と答えることだけです（`defaultErrnoRet` を 1 から 38 に変更）。こう答えると、プログラムは古い方法に切り替えてスレッドを作れます。`seccomp=unconfined` は制限をすべて外すので、評価や学習では使いません。
+
 ### GPU 機が外に出られないとき
 
 外に出られる x86_64 の Linux 機で `build` と `fetch` を済ませ、まとめて運びます。
@@ -137,7 +157,7 @@ docker/gpu.sh train-eval
 
 | 症状 | 対処 |
 |---|---|
-| `check` で「コンテナから GPU が見えません」 | 番号が `nvidia-smi` にあるか確かめる。NVIDIA Container Toolkit を入れて Docker を再起動する。ドライバが古ければ `gpu.env` のイメージを替えて `build` し直す |
+| `check` で「コンテナから GPU を使えません」 | 番号が `nvidia-smi` にあるか確かめる。NVIDIA Container Toolkit を入れて Docker を再起動する。ドライバが古ければ、`gpu.env` のイメージを替えるか、「ドライバが古いとき」を見る |
 | vLLM がメモリ不足で起動しない | `--max-model-len` を下げる、4bit のモデルにする、GPU を2枚にする。ほかの人が使っていないか `nvidia-smi` で見る |
 | `smoke` が「JSON として読めません」で止まる | `--reasoning-parser` がモデルに合っていない。だめなら `configs/models.docker.toml` に `structured_output = false` を足す |
 | `smoke` が「出力の上限（max_tokens）に達し」で止まる | `max_tokens` と `--max-model-len` を増やす |

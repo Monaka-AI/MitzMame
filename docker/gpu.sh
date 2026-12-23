@@ -43,6 +43,7 @@ HOST_GID=$(id -g)
 : "${DATASET:=trial202611-core}" "${RULE_VERSION:=第4版}" "${CONCURRENCY:=4}"
 : "${BUNDLE:=data/bundles/$DATASET-eval.sqlite}"
 : "${MODEL_ALIAS:=big}"
+: "${CUDA_COMPAT_DIR:=}" "${SECCOMP_PROFILE:=}"
 : "${TRAIN_CONFIG:=configs/train/qlora-docker.toml}" "${TRAIN_SERVE_ARGS:=}" "${TRAIN_GPUS:=0}"
 : "${VLLM_IMAGE:=vllm/vllm-openai:v0.35.0}" "${MITZMAME_TAG:=latest}"
 [ -n "${MODEL_NAME:-}" ] || MODEL_NAME=${MODEL_ID##*/}
@@ -71,13 +72,42 @@ gpu_service() { # gpu_service <サービス> <変数名> <番号,番号…>
               device_ids: [$list]
               capabilities: [gpu]
 YAML
+  seccomp_opt
+  [ -z "$CUDA_COMPAT_DIR" ] || cat <<YAML
+    environment:
+      NVIDIA_DISABLE_REQUIRE: "true"
+      LD_LIBRARY_PATH: /cuda-compat:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64
+    volumes:
+      - "$CUDA_COMPAT_DIR:/cuda-compat:ro"
+YAML
+}
+
+seccomp_opt() {
+  [ -z "$SECCOMP_PROFILE" ] || printf '    security_opt:\n      - "seccomp=%s"\n' "$SECCOMP_PROFILE"
+}
+
+# 古いドライバや OS のための設定（gpu.env の CUDA_COMPAT_DIR・SECCOMP_PROFILE）を確かめる
+host_opts() {
+  if [ -n "$CUDA_COMPAT_DIR" ]; then
+    case $CUDA_COMPAT_DIR in /*) ;; *) die "CUDA_COMPAT_DIR は / から始まる場所で書いてください（今は $CUDA_COMPAT_DIR）" ;; esac
+    [ -e "$CUDA_COMPAT_DIR/libcuda.so.1" ] || die "$CUDA_COMPAT_DIR に libcuda.so.1 がありません（docker/README.md の「ドライバが古いとき」）"
+  fi
+  if [ -n "$SECCOMP_PROFILE" ]; then
+    case $SECCOMP_PROFILE in /*) ;; *) SECCOMP_PROFILE=$PWD/$SECCOMP_PROFILE ;; esac
+    [ -f "$SECCOMP_PROFILE" ] || die "SECCOMP_PROFILE のファイルがありません：$SECCOMP_PROFILE"
+  fi
 }
 
 dc() {
+  host_opts
   {
     echo "services:"
     gpu_service vllm SERVE_GPUS "$SERVE_GPUS"
     gpu_service train TRAIN_GPUS "$TRAIN_GPUS"
+    if [ -n "$SECCOMP_PROFILE" ]; then
+      echo "  app:"; seccomp_opt
+      echo "  fetch:"; seccomp_opt
+    fi
   } > "$GPU_FILE"
   docker compose -f docker/compose.yaml -f "$GPU_FILE" "$@"
 }
@@ -119,6 +149,7 @@ record_env() {
     echo "model: $SERVE_MODEL（別名 $MODEL_ALIAS）"
     echo "取得したコミット: $(head -1 "$MODELS_DIR/$SERVE_MODEL/.cache/huggingface/download/config.json.metadata" 2>/dev/null || echo 不明)"
     echo "SERVE_GPUS=$SERVE_GPUS SERVE_ARGS=$SERVE_ARGS"
+    echo "CUDA_COMPAT_DIR=$CUDA_COMPAT_DIR SECCOMP_PROFILE=$SECCOMP_PROFILE"
     docker image inspect -f '{{.RepoTags}} {{.Id}}' "$VLLM_IMAGE" "mitzmame-app:$MITZMAME_TAG" 2>/dev/null || true
     nvidia-smi --query-gpu=index,name,memory.total,driver_version --format=csv 2>/dev/null || true
     nvidia-smi topo -m 2>/dev/null || true
@@ -211,8 +242,8 @@ check_gpus() { # check_gpus <サービス> <変数名> <番号,番号…>
   local want n service=$1
   shift
   want=$(tr ',' '\n' <<< "$2" | grep -c .)
-  if ! n=$(dc run --rm --no-deps -T --entrypoint python3 "$service" -c "import torch; assert torch.cuda.is_available(); print(torch.cuda.device_count())"); then
-    echo "× $1=$2：コンテナから GPU が見えません（番号、NVIDIA Container Toolkit、ドライバに合うイメージかを確かめる）"
+  if ! n=$(dc run --rm --no-deps -T --entrypoint python3 "$service" -c "import torch; n = torch.cuda.device_count(); assert n; [torch.ones(2, device=i).sum().item() for i in range(n)]; print(n)"); then
+    echo "× $1=$2：コンテナから GPU を使えません（上のエラー、番号、NVIDIA Container Toolkit、ドライバに合うイメージかを確かめる）"
     return 1
   fi
   if [ "$n" != "$want" ]; then
@@ -235,7 +266,11 @@ check() {
     nvidia-smi --query-gpu=index,name,memory.total,memory.used,driver_version --format=csv
     v=$(nvidia-smi | grep -oE 'CUDA[A-Za-z ]*Version *: *[0-9.]+' | grep -oE '[0-9.]+$' | head -1 || true)
     echo "ドライバの CUDA: ${v:-不明}"
-    if [ -n "$v" ] && [ "$(printf '%s\n13.2\n' "$v" | sort -V | head -1)" != 13.2 ]; then
+    if [ -n "$CUDA_COMPAT_DIR" ]; then
+      echo "互換ライブラリ：$CUDA_COMPAT_DIR"
+    elif [ -n "$v" ] && [ "$(printf '%s\n12.9\n' "$v" | sort -V | head -1)" != 12.9 ]; then
+      echo "！ 12.9 より古いので、公式の vLLM のイメージは動きません。ドライバを更新するか、docker/README.md の「ドライバが古いとき」を見てください"
+    elif [ -n "$v" ] && [ "$(printf '%s\n13.2\n' "$v" | sort -V | head -1)" != 13.2 ]; then
       echo "！ 13.2 より古いので、gpu.env の VLLM_IMAGE と TRAIN_BASE の行の # を外してください（今は $VLLM_IMAGE）"
     fi
   else
