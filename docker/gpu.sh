@@ -58,7 +58,7 @@ GPU_FILE=docker/.gpus.$$.yaml
 trap 'rm -f "$GPU_FILE"' EXIT
 
 gpu_service() { # gpu_service <サービス> <変数名> <番号,番号…>
-  local list ids=${3// /}
+  local list ids=${3// /} mounts=()
   [[ $ids =~ ^([0-9]+|(GPU|MIG)-[0-9A-Za-z-]+)(,([0-9]+|(GPU|MIG)-[0-9A-Za-z-]+))*$ ]] ||
     die "$2 は GPU の番号をカンマで区切って書いてください（例：0 か 2,3。今は「$3」）"
   list=$(sed 's/[^,][^,]*/"&"/g; s/,/, /g' <<< "$ids")
@@ -76,9 +76,16 @@ YAML
     environment:
       NVIDIA_DISABLE_REQUIRE: "true"
       LD_LIBRARY_PATH: /cuda-compat:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64
-    volumes:
-      - "$CUDA_COMPAT_DIR:/cuda-compat:ro"
 YAML
+  [ -z "$CUDA_COMPAT_DIR" ] || mounts+=("$CUDA_COMPAT_DIR:/cuda-compat:ro")
+  # cu129 のイメージの torchcodec は CUDA 13 用で読み込めない（docker/no-torchcodec）
+  case $1:$VLLM_IMAGE in
+    vllm:*cu129*) mounts+=("$PWD/docker/no-torchcodec:/usr/local/lib/python3.12/dist-packages/torchcodec:ro") ;;
+  esac
+  if [ ${#mounts[@]} -gt 0 ]; then
+    echo "    volumes:"
+    printf '      - "%s"\n' "${mounts[@]}"
+  fi
 }
 
 # 古いドライバのための設定（gpu.env の CUDA_COMPAT_DIR）を確かめる
