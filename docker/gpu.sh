@@ -42,6 +42,7 @@ HOST_GID=$(id -g)
 : "${MODELS_DIR:=/models}" "${MODEL_ID:=}" "${MODEL_REVISION:=main}" "${SERVE_ARGS:=}" "${SERVE_GPUS:=0}"
 : "${DATASET:=trial202611-core}" "${RULE_VERSION:=第4版}" "${CONCURRENCY:=4}"
 : "${BUNDLE:=data/bundles/$DATASET-eval.sqlite}"
+: "${MODEL_ALIAS:=big}"
 : "${TRAIN_CONFIG:=configs/train/qlora-docker.toml}" "${TRAIN_SERVE_ARGS:=}" "${TRAIN_GPUS:=0}"
 : "${VLLM_IMAGE:=vllm/vllm-openai:v0.35.0}" "${MITZMAME_TAG:=latest}"
 [ -n "${MODEL_NAME:-}" ] || MODEL_NAME=${MODEL_ID##*/}
@@ -115,7 +116,7 @@ record_env() {
   {
     echo "# $(date '+%Y-%m-%d %H:%M:%S')"
     echo "commit: $(git rev-parse HEAD 2>/dev/null || echo 不明)"
-    echo "model: $SERVE_MODEL"
+    echo "model: $SERVE_MODEL（別名 $MODEL_ALIAS）"
     echo "取得したコミット: $(head -1 "$MODELS_DIR/$SERVE_MODEL/.cache/huggingface/download/config.json.metadata" 2>/dev/null || echo 不明)"
     echo "SERVE_GPUS=$SERVE_GPUS SERVE_ARGS=$SERVE_ARGS"
     docker image inspect -f '{{.RepoTags}} {{.Id}}' "$VLLM_IMAGE" "mitzmame-app:$MITZMAME_TAG" 2>/dev/null || true
@@ -164,8 +165,8 @@ evaluate() {
   need_db
   case $which in
     think|nothink)
-      say "評価：big-$which"
-      review "$DB" "big-$which" --concurrency "$CONCURRENCY" "$@" ;;
+      say "評価：$MODEL_ALIAS-$which"
+      review "$DB" "$MODEL_ALIAS-$which" --concurrency "$CONCURRENCY" "$@" ;;
     all)
       [ $# -eq 0 ] || die "引数（--resume など）は、think か nothink を指定したときだけ渡せます"
       evaluate nothink
@@ -299,10 +300,10 @@ case $cmd in
     gzip -dc "$1" | docker load ;;
   fetch) fetch "$@" ;;
   up) need_model; up ;;
-  smoke) need_model; smoke big-nothink big-think ;;
+  smoke) need_model; smoke "$MODEL_ALIAS-nothink" "$MODEL_ALIAS-think" ;;
   eval) need_model; evaluate "$@" ;;
   compare) compare "$@" ;;
-  all) need_model; need_db; up; smoke big-nothink big-think; evaluate all; compare ;;
+  all) need_model; need_db; up; smoke "$MODEL_ALIAS-nothink" "$MODEL_ALIAS-think"; evaluate all; compare ;;
   train) need_env; mkdirs; dc run --rm --no-deps -T train mitzmame train run "$TRAIN_CONFIG" "$@" ;;
   train-eval) train_eval ;;
   logs) dc logs -f --tail 100 vllm ;;

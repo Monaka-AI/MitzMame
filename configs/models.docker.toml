@@ -1,5 +1,6 @@
 # GPU 機の Docker（docker/compose.yaml）で使う別名。どれも同じ vLLM（サービス名 vllm）につなぐ
 
+# big-*：下に専用の別名がないモデルで使う（gpu.env の MODEL_ALIAS=big）
 # 考える（thinking）。温度はモデルカードの推奨に合わせる
 [models.big-think]
 model = "hosted_vllm/big"
@@ -13,6 +14,42 @@ extra_body = { chat_template_kwargs = { enable_thinking = true } }
 
 # 考えない（Swallow8B・Qwen3.5-9B の評価と同じく温度 0）
 [models.big-nothink]
+model = "hosted_vllm/big"
+api_base = "http://vllm:8000/v1"
+destination = "local"
+max_tokens = 2048
+timeout = 600
+extra_body = { chat_template_kwargs = { enable_thinking = false } }
+
+# Gemma 4 31B。考えるときの温度は、モデルカードの推奨の 1.0。考えない側は、ほかの評価とそろえて温度 0
+[models.gemma4-think]
+model = "hosted_vllm/big"
+api_base = "http://vllm:8000/v1"
+destination = "local"
+max_tokens = 16384
+temperature = 1.0
+timeout = 1800
+extra_body = { chat_template_kwargs = { enable_thinking = true } }
+
+[models.gemma4-nothink]
+model = "hosted_vllm/big"
+api_base = "http://vllm:8000/v1"
+destination = "local"
+max_tokens = 2048
+timeout = 600
+extra_body = { chat_template_kwargs = { enable_thinking = false } }
+
+# Qwen3.8-27B。考えるときの温度は、モデルカードの推奨の 1.0。考えない側は、ほかの評価とそろえて温度 0
+[models.qwen38-think]
+model = "hosted_vllm/big"
+api_base = "http://vllm:8000/v1"
+destination = "local"
+max_tokens = 16384
+temperature = 1.0
+timeout = 1800
+extra_body = { chat_template_kwargs = { enable_thinking = true } }
+
+[models.qwen38-nothink]
 model = "hosted_vllm/big"
 api_base = "http://vllm:8000/v1"
 destination = "local"

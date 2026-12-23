@@ -36,11 +36,12 @@ cd MitzMame && cp docker/gpu.env.example docker/gpu.env
 |---|---|
 | `MODELS_DIR` | モデルを置くフォルダ（自分が書き込めること） |
 | `MODEL_ID` | Hugging Face の名前 |
+| `MODEL_ALIAS` | 結果に付く名前。`gemma4`・`qwen38` は用意済み。ほかのモデルは `big` にするか、`configs/models.docker.toml` に `<名前>-think`・`<名前>-nothink` を足す |
 | `SERVE_GPUS` | 評価で使う GPU の番号（`nvidia-smi` の番号）。2枚なら `0,1` にして、`SERVE_ARGS` に `--tensor-parallel-size 2` を足す |
 | `TRAIN_GPUS` | 学習と `train-eval` で使う GPU の番号 |
 | `SERVE_ARGS` の `--reasoning-parser` | モデルに合うもの（モデルカードと vLLM の説明で確かめる） |
 
-考える出力の切り替え方と温度は、`configs/models.docker.toml` の `big-think`・`big-nothink` に書きます。
+考える出力の切り替え方と温度は、`configs/models.docker.toml` の `<MODEL_ALIAS>-think`・`<MODEL_ALIAS>-nothink` に書きます。
 
 ```bash
 docker/gpu.sh check
@@ -100,7 +101,7 @@ docker/gpu.sh eval think --resume <実行 ID>
 | `eval.sqlite` | 提案と LLM の応答の記録。持ち帰って `mitzmame eval merge-runs` で取り込む（束は元のまま残る） |
 | `environment.txt` | GPU・ドライバ・イメージ・モデルの版・vLLM の引数 |
 
-評価するモデルを替えるときは、`gpu.env` を直して `fetch` と `all` を流します。結果は同じ `eval.sqlite` に足されます。別名（`big-think` など）は同じなので、どの実行がどのモデルかは `environment.txt` の時刻で見分けます。混ぜたくないときは、先に `data/runs/gpu/` を別の名前に移します。
+評価するモデルを替えるときは、`gpu.env` の `MODEL_ID`・`MODEL_ALIAS`・`SERVE_GPUS`・`SERVE_ARGS` を直して、`fetch` と `all` を流します。結果は同じ `eval.sqlite` に足され、`compare.md` では別名（`gemma4-think`・`qwen38-think` など）で並びます。`MODEL_ALIAS` を直し忘れると、前のモデルの名前で記録されるので注意します。
 
 ## 学習（QLoRA）
 

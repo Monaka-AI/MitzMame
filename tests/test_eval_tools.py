@@ -138,5 +138,6 @@ def test_docker_aliases_are_local():
     """GPU 機の Docker の別名は、どれも同じ機械の vLLM につなぐ（外部の接続先を混ぜない）"""
     from mitzmame.reviewer.llm import load_models
     specs = load_models(Path(__file__).parent.parent / "configs" / "models.docker.toml")
-    assert {"big-think", "big-nothink", "train-base", "train-lora"} <= set(specs)
+    assert {"train-base", "train-lora"} <= set(specs)
+    assert {f"{a}-{x}" for a in ("big", "gemma4", "qwen38") for x in ("think", "nothink")} <= set(specs)
     assert all(x.destination == "local" and x.api_base == "http://vllm:8000/v1" for x in specs.values())
