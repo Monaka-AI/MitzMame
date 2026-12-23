@@ -21,6 +21,9 @@ CMD ["mitzmame", "--help"]
 
 FROM ${TRAIN_BASE} AS train
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1
+# 元のイメージは OS の Python に torch を入れていて、そのままでは pip install が止まる（PEP 668）。
+# 使い捨てのコンテナの中なので、同じ Python に入れてよい
+ENV PIP_BREAK_SYSTEM_PACKAGES=1
 WORKDIR /work
 COPY docker/constraints-train.txt /tmp/constraints.txt
 COPY pyproject.toml README.md LICENSE ./

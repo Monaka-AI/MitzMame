@@ -16,7 +16,7 @@
 
 ## 要るもの
 
-- NVIDIA ドライバ、Docker、Docker Compose v2、NVIDIA Container Toolkit（`docker run --gpus all` が使えること）
+- NVIDIA ドライバ、Docker、Docker Compose v2、buildx 0.17.0 以上、NVIDIA Container Toolkit（`docker run --gpus all` が使えること）
 - ディスク：イメージの取得で約 15GB（圧縮時。展開すると数倍）と、モデルの分（30B 級の BF16 で約 60GB）
 - x86_64 の Linux
 
@@ -52,7 +52,9 @@ docker/gpu.sh check
 docker/gpu.sh build
 ```
 
-もう一度 `docker/gpu.sh check` を流し、`SERVE_GPUS` と `TRAIN_GPUS` の両方に「指定どおり」と出れば準備できています。
+評価だけを行うなら、学習用のイメージは要りません。`docker/gpu.sh build app` で、`mitzmame-app` と vLLM のイメージだけを用意します。
+
+もう一度 `docker/gpu.sh check` を流し、`SERVE_GPUS`（学習もするなら `TRAIN_GPUS` も）に「指定どおり」と出れば準備できています。
 
 コンテナには、指定した番号の GPU だけを渡します（Docker の `device_ids`）。ほかの GPU はコンテナから見えません。コンテナの中では 0 から番号が振り直されるので、vLLM の記録に出る番号は `nvidia-smi` の番号と違うことがあります。割り当ては `gpu.sh` が作るので、`docker compose` を直接使わず、`gpu.sh` から起動してください。
 

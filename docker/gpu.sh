@@ -9,7 +9,8 @@ usage() {
 
  準備
   check              GPU・Docker・設定を確かめる
-  build              イメージを作る（app・train）。vLLM の公式イメージも取得する
+  build [app|train]  イメージを作る。app は評価に要るもの（app と vLLM の公式イメージ）だけ、
+                     train は学習用だけ。省略すると全部
   save <ファイル>    イメージ3つを1つのファイルにまとめる（外に出られない GPU 機へ運ぶとき）
   load <ファイル>    まとめたファイルからイメージを読み込む
   fetch [<組織>/<モデル>]  モデルを取得する（省略時は gpu.env の MODEL_ID）
@@ -204,11 +205,12 @@ train_eval() {
   compare --include-partial
 }
 
-# 指定した GPU だけがコンテナに渡るかを、train のイメージで確かめる
-check_gpus() { # check_gpus <変数名> <番号,番号…>
-  local want n TRAIN_GPUS=$2
+# 指定した GPU だけがコンテナに渡るかを確かめる
+check_gpus() { # check_gpus <サービス> <変数名> <番号,番号…>
+  local want n service=$1
+  shift
   want=$(tr ',' '\n' <<< "$2" | grep -c .)
-  if ! n=$(dc run --rm --no-deps -T train python -c "import torch; assert torch.cuda.is_available(); print(torch.cuda.device_count())"); then
+  if ! n=$(dc run --rm --no-deps -T --entrypoint python3 "$service" -c "import torch; assert torch.cuda.is_available(); print(torch.cuda.device_count())"); then
     echo "× $1=$2：コンテナから GPU が見えません（番号、NVIDIA Container Toolkit、ドライバに合うイメージかを確かめる）"
     return 1
   fi
@@ -245,10 +247,12 @@ check() {
       echo "― イメージがまだありません：$name（build か load）"
     fi
   done
+  mkdirs
+  if docker image inspect "$VLLM_IMAGE" >/dev/null 2>&1; then
+    check_gpus vllm SERVE_GPUS "$SERVE_GPUS" || ok=1
+  fi
   if docker image inspect "mitzmame-train:$MITZMAME_TAG" >/dev/null 2>&1; then
-    mkdirs
-    check_gpus SERVE_GPUS "$SERVE_GPUS" || ok=1
-    check_gpus TRAIN_GPUS "$TRAIN_GPUS" || ok=1
+    check_gpus train TRAIN_GPUS "$TRAIN_GPUS" || ok=1
   fi
   if [ -f "$ENV_FILE" ]; then echo "設定：$ENV_FILE（モデル ${MODEL_NAME:-未定}）"; else echo "― $ENV_FILE がまだありません"; fi
   if [ -f "$BUNDLE" ]; then check_bundle; echo "束：$BUNDLE（sha256 は manifest と同じ）"; else echo "― 束がまだありません：$BUNDLE"; fi
@@ -279,7 +283,13 @@ cmd=${1:-help}
 [ $# -gt 0 ] && shift
 case $cmd in
   check) check ;;
-  build) dc build app; dc build train; docker pull "$VLLM_IMAGE" ;;
+  build)
+    case ${1:-all} in
+      app) dc build app; docker pull "$VLLM_IMAGE" ;;
+      train) dc build train ;;
+      all) dc build app; docker pull "$VLLM_IMAGE"; dc build train ;;
+      *) die "build は app・train のどちらか（省略すると全部）" ;;
+    esac ;;
   save)
     [ $# -eq 1 ] || die "save <ファイル>"
     docker save "$VLLM_IMAGE" "mitzmame-app:$MITZMAME_TAG" "mitzmame-train:$MITZMAME_TAG" | gzip -1 > "$1"
