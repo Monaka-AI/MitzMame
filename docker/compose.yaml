@@ -1,24 +1,15 @@
-# GPU 機で評価と学習を流す一式。ふつうは docker/gpu.sh から使う（変数は docker/gpu.env）
+# GPU 機で評価と学習を流す一式。docker/gpu.sh から使う（変数は docker/gpu.env）
+# vllm と train に渡す GPU は、gpu.sh が SERVE_GPUS・TRAIN_GPUS から device_ids を作って重ねる。
+# このファイルだけで起動しないこと（GPU の割り当てが入らない）
 name: mitzmame-gpu
-
-x-gpu: &gpu
-  deploy:
-    resources:
-      reservations:
-        devices:
-          - driver: nvidia
-            count: all          # 使う GPU は CUDA_VISIBLE_DEVICES で絞る
-            capabilities: [gpu]
 
 services:
   vllm:
-    <<: *gpu
     image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.35.0}
     entrypoint: ["vllm", "serve"]
     command: >-
       /models/${SERVE_MODEL:-unset} --served-model-name big --host 0.0.0.0 --port 8000 ${SERVE_ARGS:-}
     environment:
-      CUDA_VISIBLE_DEVICES: ${SERVE_GPUS:-0}
       CUDA_DEVICE_ORDER: PCI_BUS_ID
       HF_HUB_OFFLINE: "1"
       VLLM_NO_USAGE_STATS: "1"
@@ -51,7 +42,6 @@ services:
     networks: [closed]
 
   train:
-    <<: *gpu
     image: mitzmame-train:${MITZMAME_TAG:-latest}
     build:
       context: ..
@@ -64,7 +54,6 @@ services:
     environment:
       HOME: /tmp
       USER: mitzmame
-      CUDA_VISIBLE_DEVICES: ${TRAIN_GPUS:-0}
       CUDA_DEVICE_ORDER: PCI_BUS_ID
       HF_HUB_OFFLINE: "1"
     volumes:

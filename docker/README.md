@@ -36,7 +36,8 @@ cd MitzMame && cp docker/gpu.env.example docker/gpu.env
 |---|---|
 | `MODELS_DIR` | モデルを置くフォルダ（自分が書き込めること） |
 | `MODEL_ID` | Hugging Face の名前 |
-| `SERVE_GPUS` | 使う GPU の番号。2枚なら `0,1` にして、`SERVE_ARGS` に `--tensor-parallel-size 2` を足す |
+| `SERVE_GPUS` | 評価で使う GPU の番号（`nvidia-smi` の番号）。2枚なら `0,1` にして、`SERVE_ARGS` に `--tensor-parallel-size 2` を足す |
+| `TRAIN_GPUS` | 学習と `train-eval` で使う GPU の番号 |
 | `SERVE_ARGS` の `--reasoning-parser` | モデルに合うもの（モデルカードと vLLM の説明で確かめる） |
 
 考える出力の切り替え方と温度は、`configs/models.docker.toml` の `big-think`・`big-nothink` に書きます。
@@ -51,7 +52,9 @@ docker/gpu.sh check
 docker/gpu.sh build
 ```
 
-もう一度 `docker/gpu.sh check` を流し、「コンテナから見える GPU」が出れば準備できています。
+もう一度 `docker/gpu.sh check` を流し、`SERVE_GPUS` と `TRAIN_GPUS` の両方に「指定どおり」と出れば準備できています。
+
+コンテナには、指定した番号の GPU だけを渡します（Docker の `device_ids`）。ほかの GPU はコンテナから見えません。コンテナの中では 0 から番号が振り直されるので、vLLM の記録に出る番号は `nvidia-smi` の番号と違うことがあります。割り当ては `gpu.sh` が作るので、`docker compose` を直接使わず、`gpu.sh` から起動してください。
 
 ### GPU 機が外に出られないとき
 
@@ -131,7 +134,7 @@ docker/gpu.sh train-eval
 
 | 症状 | 対処 |
 |---|---|
-| `check` で「コンテナから GPU が見えません」 | NVIDIA Container Toolkit を入れて Docker を再起動する。ドライバが古ければ `gpu.env` のイメージを替えて `build` し直す |
+| `check` で「コンテナから GPU が見えません」 | 番号が `nvidia-smi` にあるか確かめる。NVIDIA Container Toolkit を入れて Docker を再起動する。ドライバが古ければ `gpu.env` のイメージを替えて `build` し直す |
 | vLLM がメモリ不足で起動しない | `--max-model-len` を下げる、4bit のモデルにする、GPU を2枚にする。ほかの人が使っていないか `nvidia-smi` で見る |
 | `smoke` が「JSON として読めません」で止まる | `--reasoning-parser` がモデルに合っていない。だめなら `configs/models.docker.toml` に `structured_output = false` を足す |
 | `smoke` が「出力の上限（max_tokens）に達し」で止まる | `max_tokens` と `--max-model-len` を増やす |

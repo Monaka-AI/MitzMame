@@ -45,11 +45,40 @@ HOST_GID=$(id -g)
 : "${VLLM_IMAGE:=vllm/vllm-openai:v0.35.0}" "${MITZMAME_TAG:=latest}"
 [ -n "${MODEL_NAME:-}" ] || MODEL_NAME=${MODEL_ID##*/}
 SERVE_MODEL=$MODEL_NAME
-export HOST_UID HOST_GID MODELS_DIR SERVE_MODEL SERVE_ARGS SERVE_GPUS TRAIN_GPUS VLLM_IMAGE MITZMAME_TAG
+export HOST_UID HOST_GID MODELS_DIR SERVE_MODEL SERVE_ARGS VLLM_IMAGE MITZMAME_TAG
 OUT=data/runs/gpu
 DB=$OUT/eval.sqlite
 
-dc() { docker compose -f docker/compose.yaml "$@"; }
+# 指定した番号の GPU だけをコンテナに渡す。compose の変数にはリストを書けないので、重ねるファイルを作る。
+# コンテナの中では 0 から番号が振り直されるので、CUDA_VISIBLE_DEVICES は設定しない
+GPU_FILE=docker/.gpus.$$.yaml
+trap 'rm -f "$GPU_FILE"' EXIT
+
+gpu_service() { # gpu_service <サービス> <変数名> <番号,番号…>
+  local list ids=${3// /}
+  [[ $ids =~ ^([0-9]+|(GPU|MIG)-[0-9A-Za-z-]+)(,([0-9]+|(GPU|MIG)-[0-9A-Za-z-]+))*$ ]] ||
+    die "$2 は GPU の番号をカンマで区切って書いてください（例：0 か 2,3。今は「$3」）"
+  list=$(sed 's/[^,][^,]*/"&"/g; s/,/, /g' <<< "$ids")
+  cat <<YAML
+  $1:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: [$list]
+              capabilities: [gpu]
+YAML
+}
+
+dc() {
+  {
+    echo "services:"
+    gpu_service vllm SERVE_GPUS "$SERVE_GPUS"
+    gpu_service train TRAIN_GPUS "$TRAIN_GPUS"
+  } > "$GPU_FILE"
+  docker compose -f docker/compose.yaml -f "$GPU_FILE" "$@"
+}
 app() { dc run --rm --no-deps -T app "$@"; }
 
 need_env() { [ -f "$ENV_FILE" ] || die "$ENV_FILE がありません。docker/gpu.env.example を写して作ってください"; }
@@ -175,6 +204,21 @@ train_eval() {
   compare --include-partial
 }
 
+# 指定した GPU だけがコンテナに渡るかを、train のイメージで確かめる
+check_gpus() { # check_gpus <変数名> <番号,番号…>
+  local want n TRAIN_GPUS=$2
+  want=$(tr ',' '\n' <<< "$2" | grep -c .)
+  if ! n=$(dc run --rm --no-deps -T train python -c "import torch; assert torch.cuda.is_available(); print(torch.cuda.device_count())"); then
+    echo "× $1=$2：コンテナから GPU が見えません（番号、NVIDIA Container Toolkit、ドライバに合うイメージかを確かめる）"
+    return 1
+  fi
+  if [ "$n" != "$want" ]; then
+    echo "× $1=$2：$want 枚のはずが、コンテナから $n 枚見えます"
+    return 1
+  fi
+  echo "$1=$2：コンテナから見える GPU は $n 枚（指定どおり）"
+}
+
 check() {
   local ok=0 v name
   command -v docker >/dev/null || die "docker がありません"
@@ -203,9 +247,8 @@ check() {
   done
   if docker image inspect "mitzmame-train:$MITZMAME_TAG" >/dev/null 2>&1; then
     mkdirs
-    if ! dc run --rm --no-deps -T train python -c "import torch; assert torch.cuda.is_available(); print('コンテナから見える GPU:', torch.cuda.device_count(), '枚（TRAIN_GPUS で絞ったあと）')"; then
-      echo "× コンテナから GPU が見えません（NVIDIA Container Toolkit と、ドライバに合うイメージかを確かめる）"; ok=1
-    fi
+    check_gpus SERVE_GPUS "$SERVE_GPUS" || ok=1
+    check_gpus TRAIN_GPUS "$TRAIN_GPUS" || ok=1
   fi
   if [ -f "$ENV_FILE" ]; then echo "設定：$ENV_FILE（モデル ${MODEL_NAME:-未定}）"; else echo "― $ENV_FILE がまだありません"; fi
   if [ -f "$BUNDLE" ]; then check_bundle; echo "束：$BUNDLE（sha256 は manifest と同じ）"; else echo "― 束がまだありません：$BUNDLE"; fi

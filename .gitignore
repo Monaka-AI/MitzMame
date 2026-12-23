@@ -234,3 +234,5 @@ runs/
 .venv-mlx/
 # GPU 機ごとの設定（docker/gpu.env.example を写して作る）
 /docker/gpu.env
+# gpu.sh が動いているあいだだけ作る、GPU の割り当て
+/docker/.gpus.*.yaml
