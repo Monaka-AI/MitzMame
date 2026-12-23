@@ -163,3 +163,14 @@ def test_potential_verb():
     v = lambda lemma, r: [Suw(start=0, end=2, surface="きれ", lemma=lemma, lemma_reading=r, pos="動詞-非自立可能")]
     assert potential_verb([v("切る", "キル"), v("切れる", "キレル")]) == {"可能動詞"}
     assert potential_verb([v("行う", "オコナウ"), v("行く", "イク")]) == set()
+
+
+def test_output_schema_limits_evidence_and_keeps_prompt_order():
+    """根拠は渡した id からだけ選ばせ、書く順はプロンプトの例にそろえる"""
+    from mitzmame.reviewer.run import output_schema
+    sc = output_schema(2, ["rule:a", "guideline:b", "rule:a"])
+    assert sc["properties"]["evidence"] == {"type": "array", "items": {"type": "string", "enum": ["rule:a", "guideline:b"]},
+                                            "maxItems": 2}
+    assert list(sc["properties"]) == ["reason", "choice", "confidence", "evidence", "abstain"] == sc["required"]
+    assert output_schema(2, [])["properties"]["evidence"]["maxItems"] == 0
+    assert list(output_schema(2, [], reason_first=False)["properties"])[0] == "choice"

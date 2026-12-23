@@ -138,6 +138,8 @@ class LiteLLMChat:
         try:
             return LLMResult(parse_json(text), raw, elapsed)
         except ValueError as e:
+            if getattr(choice, "finish_reason", None) == "length":
+                return LLMResult(None, raw, elapsed, error=f"出力の上限（max_tokens）に達し、答えの JSON が途中で切れました（{e}）")
             return LLMResult(None, raw, elapsed, error=str(e))
 
     def params(self) -> dict[str, Any]:

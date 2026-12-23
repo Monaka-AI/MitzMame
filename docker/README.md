@@ -157,6 +157,7 @@ docker/gpu.sh train-eval
 | `check` で「コンテナから GPU を使えません」 | 番号が `nvidia-smi` にあるか確かめる。NVIDIA Container Toolkit を入れて Docker を再起動する。ドライバが古ければ、`gpu.env` のイメージを替えるか、「ドライバが古いとき」を見る |
 | 手で `docker run` すると `CPU dispatcher tracer already initlized` や `pthread_create failed` が出る | 既定のランタイムが古い `nvidia` になっている（`docker info` の Default Runtime）。`--runtime runc --gpus device=<番号>` を付ける。`gpu.sh` は、いつも `runc` を使う |
 | vLLM が `libtorchcodec_image.so` を読み込めずに止まる | イメージに CUDA の版が違う `torchcodec` が入っている（`v0.32.0-cu129` で確認）。名前に `cu129` を含むイメージでは、`gpu.sh` がこの部品を外して起動する。文字だけの評価には影響しない |
+| vLLM の起動が30分で打ち切られる | `gpu.env` に `VLLM_START_PERIOD=3600s` を書く |
 | vLLM がメモリ不足で起動しない | `--max-model-len` を下げる、4bit のモデルにする、GPU を2枚にする。ほかの人が使っていないか `nvidia-smi` で見る |
 | `smoke` が「JSON として読めません」で止まる | `--reasoning-parser` がモデルに合っていない。だめなら `configs/models.docker.toml` に `structured_output = false` を足す |
 | `smoke` が「出力の上限（max_tokens）に達し」で止まる | `max_tokens` と `--max-model-len` を増やす |

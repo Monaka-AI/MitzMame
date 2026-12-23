@@ -141,3 +141,20 @@ def test_docker_aliases_are_local():
     assert {"train-base", "train-lora"} <= set(specs)
     assert {f"{a}-{x}" for a in ("big", "gemma4", "qwen38") for x in ("think", "nothink")} <= set(specs)
     assert all(x.destination == "local" and x.api_base == "http://vllm:8000/v1" for x in specs.values())
+
+
+def test_truncated_answer_is_reported_as_length(monkeypatch):
+    """答えの途中で上限に達したときは、JSON の誤りではなく上限と分かるように記録する"""
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    import pytest
+    litellm = pytest.importorskip("litellm")
+    from mitzmame.reviewer.llm import LiteLLMChat, ModelSpec
+
+    async def fake(**kw):
+        return NS(choices=[NS(message=NS(content='{"reason": "x", "evidence": ["rule:aaa'), finish_reason="length")],
+                  model_dump=lambda: {})
+    monkeypatch.setattr(litellm, "acompletion", fake)
+    r = asyncio.run(LiteLLMChat(ModelSpec(alias="x", model="hosted_vllm/x")).complete([], {}))
+    assert r.content is None and "max_tokens" in r.error and "途中で切れました" in r.error

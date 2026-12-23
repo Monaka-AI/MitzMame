@@ -29,7 +29,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 6
-      start_period: 1800s       # 大きなモデルは読み込みに時間がかかる
+      start_period: ${VLLM_START_PERIOD:-1800s}       # 大きなモデルは読み込みに時間がかかる
 
   app:
     runtime: runc

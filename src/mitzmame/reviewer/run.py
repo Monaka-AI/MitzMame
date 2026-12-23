@@ -42,19 +42,25 @@ class ReviewOutput(BaseModel):
     abstain: bool = False
 
 
-def output_schema(n_candidates: int) -> dict:
-    return {
-        "type": "object",
-        "properties": {
-            "choice": {"type": "integer", "minimum": 1, "maximum": n_candidates},
-            "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
-            "reason": {"type": "string"},
-            "evidence": {"type": "array", "items": {"type": "string"}},
-            "abstain": {"type": "boolean"},
-        },
-        "required": ["choice", "confidence", "reason", "evidence", "abstain"],
-        "additionalProperties": False,
+def output_schema(n_candidates: int, evidence_ids: list[str], reason_first: bool = True) -> dict:
+    """構造化出力の形。
+
+    - evidence は渡した id からだけ選ばせる（自由な文字列にすると、id を延々と書き続けて出力の上限に達することがある）
+    - vLLM は properties の順に書かせるので、プロンプトの例と同じ順にする（choose_v3 は reason が先）
+    """
+    ids = list(dict.fromkeys(evidence_ids))
+    evidence = {"type": "array", "items": {"type": "string", "enum": ids} if ids else {"type": "string"},
+                "maxItems": len(ids)}
+    props = {
+        "choice": {"type": "integer", "minimum": 1, "maximum": n_candidates},
+        "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+        "reason": {"type": "string"},
+        "evidence": evidence,
+        "abstain": {"type": "boolean"},
     }
+    if reason_first:
+        props = {"reason": props.pop("reason"), **props}
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
 
 
 @dataclass
@@ -343,7 +349,8 @@ class Reviewer:
         """1つの疑義を流して、提案と LLM の呼び出しを記録する（待ち行列のワーカーも使う）"""
         check_destination(self.llm.spec, doc.classification or corpus.classification)
         msgs, ev, cands = await self.build_messages(run_id, flag, sent, corpus, test_docs)
-        res = await self.llm.complete(msgs, output_schema(len(cands)))
+        res = await self.llm.complete(msgs, output_schema(
+            len(cands), [e["id"] for e in ev], reason_first=self.prompt.version not in ("choose_v1", "choose_v2")))
         out, err = validate_output(res.content, len(cands), {e["id"] for e in ev}) if res.error is None else (None, res.error)
         with self.sf() as s:
             s.add(m.LlmCall(run_id=run_id, flag_id=flag.id, model_alias=self.llm.spec.alias, model=self.llm.spec.model,
