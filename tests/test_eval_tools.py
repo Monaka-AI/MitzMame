@@ -1,4 +1,4 @@
-"""考える出力の読み取り、評価の束（eval bundle）と実行の取り込み（eval merge-runs）"""
+"""考える出力の読み取り、評価のバンドル（eval bundle）と実行の取り込み（eval merge-runs）"""
 
 from pathlib import Path
 

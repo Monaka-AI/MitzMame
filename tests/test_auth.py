@@ -268,7 +268,7 @@ def test_cli(tmp_path):
 
 
 def test_bundle_has_no_users(app, sf, tmp_path):
-    """別の環境へ持ち出す束に、ユーザー・パスワードのハッシュ・セッションを入れない"""
+    """別の環境へ持ち出すバンドルに、ユーザー・パスワードのハッシュ・セッションを入れない"""
     from mitzmame.evaluation.bundle import make_bundle
     url = f"{API}/flags/{undecided_flag(sf)}/decisions"
     assert login(app, "sagyo").post(url, json={"choice": 1}).status_code == 201

@@ -28,7 +28,7 @@ usage() {
 
  そのほか
   logs / down / shell   vLLM の記録を見る / 止める / app の中に入る
-  clean              この機械の束・学習データ・結果を消す（確かめてから）
+  clean              この機械のバンドル・学習データ・結果を消す（確かめてから）
 USAGE
 }
 
@@ -120,13 +120,13 @@ mkdirs() { mkdir -p "$OUT" data/train/runs; }
 check_bundle() {
   local man sum
   man="${BUNDLE%.sqlite}.json"
-  [ -f "$man" ] || die "$man（manifest）がありません。束と一緒に送ってください"
+  [ -f "$man" ] || die "$man（manifest）がありません。バンドルと一緒に送ってください"
   sum=$(sha256sum "$BUNDLE")
   sum=${sum%% *}
-  grep -q "$sum" "$man" || die "束の sha256 が manifest と違います（壊れているか、作ったあとに変わっている）"
+  grep -q "$sum" "$man" || die "バンドルの sha256 が manifest と違います（壊れているか、作ったあとに変わっている）"
 }
 
-# 束は元のまま残し、写しに結果を書く
+# バンドルは元のまま残し、写しに結果を書く
 need_db() {
   mkdirs
   [ -f "$DB" ] && return 0
@@ -284,7 +284,7 @@ check() {
     check_gpus train TRAIN_GPUS "$TRAIN_GPUS" || ok=1
   fi
   if [ -f "$ENV_FILE" ]; then echo "設定：$ENV_FILE（モデル ${MODEL_NAME:-未定}）"; else echo "― $ENV_FILE がまだありません"; fi
-  if [ -f "$BUNDLE" ]; then check_bundle; echo "束：$BUNDLE（sha256 は manifest と同じ）"; else echo "― 束がまだありません：$BUNDLE"; fi
+  if [ -f "$BUNDLE" ]; then check_bundle; echo "バンドル：$BUNDLE（sha256 は manifest と同じ）"; else echo "― バンドルがまだありません：$BUNDLE"; fi
   df -h . | tail -1
   return $ok
 }

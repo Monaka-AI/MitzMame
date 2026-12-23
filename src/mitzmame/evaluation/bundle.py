@@ -1,9 +1,9 @@
-"""評価の持ち出し用の束（別の環境で評価を流すため。docs/runbook-large-model.md）
+"""評価の持ち出し用のバンドル（別の環境で評価を流すため。docs/runbook-large-model.md）
 
 作業用DB（SQLite）を写し、評価の実行の記録（review・service の実行、提案、LLM・MCP の呼び出し、待ち行列）を除く。
 残るのは、データセット（文書・文・疑義・基準の提案・判定）、規程、判定の目安、辞書の情報だけ。
 
-持ち出してよいかは束の中身で決まるので、束に入るコーパスと区分を manifest に書き出す。
+持ち出してよいかはバンドルの中身で決まるので、バンドルに入るコーパスと区分を manifest に書き出す。
 データセットのコーパス以外が入っている DB からは作らない（取り違えて持ち出さないため）。
 """
 
@@ -37,7 +37,7 @@ def sha256(path: Path) -> str:
 
 
 def make_bundle(src: Path, out: Path, dataset: str, force: bool = False) -> dict:
-    """src の SQLite から、dataset の評価に要るものだけの束を out に作り、manifest を返す（out と同じ場所に .json も書く）"""
+    """src の SQLite から、dataset の評価に要るものだけのバンドルを out に作り、manifest を返す（out と同じ場所に .json も書く）"""
     if not src.exists():
         raise BundleError(f"{src} がありません")
     if out.exists() and not force:
@@ -65,7 +65,7 @@ def make_bundle(src: Path, out: Path, dataset: str, force: bool = False) -> dict
             drop = [r for r in s.scalars(select(m.AnalysisRun.id).where(m.AnalysisRun.kind.notin_(KEEP_KINDS)))]
             drop_props = select(m.Proposal.id).where(m.Proposal.run_id.in_(drop))
             s.execute(update(m.Decision).where(m.Decision.proposal_id.in_(drop_props)).values(proposal_id=None))
-            # ユーザーの表（パスワードのハッシュ・セッション・監査ログ）は、決して束に入れない
+            # ユーザーの表（パスワードのハッシュ・セッション・監査ログ）は、決してバンドルに入れない
             s.execute(update(m.Decision).values(user_id=None))
             for t in (m.AuditLog, m.UserSession, m.CorpusMember, m.AppUser):
                 s.execute(delete(t))
@@ -109,9 +109,9 @@ def _clone(obj):
 
 
 def merge_runs(src_url: str, dst_url: str, runs: list[str] | None = None) -> list[str]:
-    """別の環境で流した評価の実行（review）を、束の元の DB に取り込む（同じ箇所で比べるため）
+    """別の環境で流した評価の実行（review）を、バンドルの元の DB に取り込む（同じ箇所で比べるため）
 
-    束は元の DB の写しなので、疑義の ID が同じ。取り込むのは実行・提案・LLM と MCP の呼び出しだけ。
+    バンドルは元の DB の写しなので、疑義の ID が同じ。取り込むのは実行・提案・LLM と MCP の呼び出しだけ。
     runs を省略すると、取り込み先にない review の実行をすべて取り込む。取り込んだ実行の ID を返す。
     """
     src_e, dst_e = m.make_engine(src_url), m.make_engine(dst_url)

@@ -311,10 +311,10 @@ def eval_run(run_id: str, dataset: Optional[str] = typer.Option(None), out: Opti
 def eval_bundle(
     dataset: str = typer.Option(..., help="データセット名"),
     src: Path = typer.Option(..., help="元の作業用DB（SQLite のファイル）。データセット・規程・目安を入れたもの"),
-    out: Path = typer.Option(..., help="束の出力先（.sqlite）。同じ場所に manifest（.json）も書く"),
+    out: Path = typer.Option(..., help="バンドルの出力先（.sqlite）。同じ場所に manifest（.json）も書く"),
     force: bool = typer.Option(False, help="出力先があれば上書きする"),
 ) -> None:
-    """別の環境で評価を流すための束を作る（評価の実行の記録を除く。docs/runbook-large-model.md）"""
+    """別の環境で評価を流すためのバンドルを作る（評価の実行の記録を除く。docs/runbook-large-model.md）"""
     from .evaluation.bundle import BundleError, make_bundle
     try:
         man = make_bundle(src, out, dataset, force=force)
@@ -325,7 +325,7 @@ def eval_bundle(
 
 @eval_app.command("merge-runs")
 def eval_merge_runs(
-    src: str = typer.Option(..., help="取り込む元の DB の URL（別の環境で評価を流した束。例 sqlite:///data/runs/x/bundle.sqlite）"),
+    src: str = typer.Option(..., help="取り込む元の DB の URL（別の環境で評価を流したバンドル。例 sqlite:///data/runs/x/bundle.sqlite）"),
     run: list[str] = typer.Option(None, "--run", help="取り込む実行 ID（繰り返し可。省略時は取り込み先にないものすべて）"),
     db: Optional[str] = DbOpt,
 ) -> None:

@@ -12,7 +12,7 @@
 
 - **イメージにコーパスの本文とモデルは入りません。** 入れるものを `.dockerignore` で限っていて、データは実行のときにマウントします。
 - 本文を扱うコンテナ（vllm・app・train）は、**外のネットワークに出られません**（`internal` のネットワーク。ポートも公開しない）。外に出るのはモデルを取得する `fetch` だけで、`fetch` には `data/` をマウントしません。
-- 束と学習データを GPU 機に置く前に、データの持ち主の許可と、組織の管理する機械であることを確かめます。送るのは SSH（scp）だけ、終わったら `docker/gpu.sh clean` で消します。
+- バンドルと学習データを GPU 機に置く前に、データの持ち主の許可と、組織の管理する機械であることを確かめます。送るのは SSH（scp）だけ、終わったら `docker/gpu.sh clean` で消します。
 
 ## 要るもの
 
@@ -92,7 +92,7 @@ docker/gpu.sh load mitzmame-images.tar.gz
 
 ## 評価
 
-束（`.sqlite` と `.json` の2つ）を `data/bundles/` に置き、モデルを取得して流します。
+評価用のデータをまとめたバンドル（`mitzmame eval bundle` で作る `.sqlite` と `.json` の2つ）を `data/bundles/` に置き、モデルを取得して流します。
 
 ```bash
 docker/gpu.sh fetch
@@ -115,14 +115,14 @@ docker/gpu.sh eval think --resume <実行 ID>
 | ファイル | 中身 |
 |---|---|
 | `compare.md` | 比べる表 |
-| `eval.sqlite` | 提案と LLM の応答の記録。持ち帰って `mitzmame eval merge-runs` で取り込む（束は元のまま残る） |
+| `eval.sqlite` | 提案と LLM の応答の記録。持ち帰って `mitzmame eval merge-runs` で取り込む（バンドルは元のまま残る） |
 | `environment.txt` | GPU・ドライバ・イメージ・モデルの版・vLLM の引数 |
 
 評価するモデルを替えるときは、`gpu.env` の `MODEL_ID`・`MODEL_ALIAS`・`SERVE_GPUS`・`SERVE_ARGS` を直して、`fetch` と `all` を流します。結果は同じ `eval.sqlite` に足され、`compare.md` では別名（`gemma4-think`・`qwen38-think` など）で並びます。`MODEL_ALIAS` を直し忘れると、前のモデルの名前で記録されるので注意します。
 
 ## 学習（QLoRA）
 
-学習データ（`mitzmame train export` で作ったフォルダ）を `data/train/` に、評価に使う束を `data/bundles/` に置きます。設定は `configs/train/qlora-docker.toml`（ベースモデルは依頼者と決める）。
+学習データ（`mitzmame train export` で作ったフォルダ）を `data/train/` に、評価に使うバンドルを `data/bundles/` に置きます。設定は `configs/train/qlora-docker.toml`（ベースモデルは依頼者と決める）。
 
 ```bash
 docker/gpu.sh fetch llm-jp/llm-jp-4.1-8b-instruct
@@ -161,6 +161,6 @@ docker/gpu.sh train-eval
 | vLLM がメモリ不足で起動しない | `--max-model-len` を下げる、4bit のモデルにする、GPU を2枚にする。ほかの人が使っていないか `nvidia-smi` で見る |
 | `smoke` が「JSON として読めません」で止まる | `--reasoning-parser` がモデルに合っていない。だめなら `configs/models.docker.toml` に `structured_output = false` を足す |
 | `smoke` が「出力の上限（max_tokens）に達し」で止まる | `max_tokens` と `--max-model-len` を増やす |
-| 束の sha256 が manifest と違う | 送る途中で壊れたか、束を作ったあとで使った。`mitzmame eval bundle --force` で作り直して送る |
+| バンドルの sha256 が manifest と違う | 送る途中で壊れたか、バンドルを作ったあとで使った。`mitzmame eval bundle --force` で作り直して送る |
 
 `configs/` を直しただけなら `build` は要りません。`src/` を直したときは `build` し直します。
