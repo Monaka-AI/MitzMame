@@ -161,7 +161,7 @@ docker/gpu.sh train-eval
 | vLLM の起動が30分で打ち切られる | `gpu.env` に `VLLM_START_PERIOD=3600s` を書く |
 | vLLM がメモリ不足で起動しない | `--max-model-len` を下げる、4bit のモデルにする、GPU を2枚にする。ほかの人が使っていないか `nvidia-smi` で見る |
 | `smoke` が「JSON として読めません」で止まる | `--reasoning-parser` がモデルに合っていない。だめなら `configs/models.docker.toml` に `structured_output = false` を足す |
-| `smoke` が「出力の上限（max_tokens）に達し」で止まる | `max_tokens` と `--max-model-len` を増やす |
+| `smoke` が「出力の上限（max_tokens）に達し」で止まる | 考えすぎなら、`configs/models.docker.toml` の `reasoning_effort`（対応するモデルだけ）を下げるか、`thinking_token_budget`（考える分の上限）を付ける。それでも足りなければ `max_tokens` と `--max-model-len` を増やす |
 | バンドルの sha256 が manifest と違う | 送る途中で壊れたか、バンドルを作ったあとで使った。`mitzmame eval bundle --force` で作り直して送る |
 
 `configs/` を直しただけなら `build` は要りません。`src/` を直したときは `build` し直します。

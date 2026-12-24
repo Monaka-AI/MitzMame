@@ -47,7 +47,9 @@ destination = "local"
 max_tokens = 16384
 temperature = 1.0
 timeout = 1800
-extra_body = { chat_template_kwargs = { enable_thinking = true } }
+# 考える深さは xhigh（既定）・medium・low。xhigh では1箇所に10分を超え、出力の上限で切れることがある。
+# thinking_token_budget は考える分だけの上限（vLLM の機能）。達すると考えるのをやめて答えを書く
+extra_body = { thinking_token_budget = 8192, chat_template_kwargs = { enable_thinking = true, reasoning_effort = "medium" } }
 
 [models.qwen38-nothink]
 model = "hosted_vllm/big"
